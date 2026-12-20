@@ -14,12 +14,16 @@
   import {
     DEFAULT_COST_CONFIG,
     DEFAULT_MAINTENANCE_STATE,
-    construirInformeMensual
+    calcularLiquidacionEntrega,
+    construirInformeMensual,
+    describirSaldoCuenta,
+    obtenerPrecioCliente
   } from '$lib/utils/contabilidad';
   import type {
     AccountingReportDoc,
     CostConfig,
-    MaintenanceState
+    MaintenanceState,
+    OrderPaymentSettlement
   } from '$lib/types/purificadora';
 
   interface Client {
@@ -37,6 +41,10 @@
     frecuenciaDias: number;
     lastDelivery: string;
     history: string[];
+    precioGarrafon?: number;
+    saldoCuenta?: number;
+    entregasConSaldo?: number;
+    ultimaActualizacionSaldo?: string;
   }
 
   interface Order {
@@ -47,6 +55,8 @@
     address: string;
     mapLink: string;
     garafones: number;
+    clientPrecioGarrafon?: number;
+    clientSaldoCuenta?: number;
     status: 'pendiente' | 'entregado';
     createdAt: any;
   }
@@ -55,16 +65,20 @@
 
   let orders = $state<Order[]>([]);
   let clients = $state<Client[]>([]);
+  let costConfig = $state<CostConfig>({ ...DEFAULT_COST_CONFIG });
   let loading = $state(true);
   let showNewOrderModal = $state(false);
   let selectedClientId = $state('');
   let customGarafones = $state(2);
 
-  // Estados para el Modal de "Doble Check" de Entrega y Envases Rotos
+  // Estados para el Modal de "Doble Check" de Entrega, Envases y Cobro
   let showDeliverModal = $state(false);
   let orderToDeliver = $state<Order | null>(null);
   let emptyReturned = $state(0);
   let brokenReturned = $state(0);
+  let deliverUnitPrice = $state(25);
+  let amountReceived = $state(0);
+  let applyChangeAsCredit = $state(false);
   let delivering = $state(false);
   let creatingOrder = $state(false);
 
@@ -75,11 +89,16 @@
   async function fetchData() {
     try {
       loading = true;
-      const clientSnap = await getDocs(collection(db, 'clients'));
+      const [clientSnap, orderSnap, costsSnap] = await Promise.all([
+        getDocs(collection(db, 'clients')),
+        getDocs(collection(db, 'orders')),
+        getDoc(doc(db, 'config', 'costs'))
+      ]);
       clients = clientSnap.docs.map(d => ({ id: d.id, ...d.data() })) as Client[];
-
-      const orderSnap = await getDocs(collection(db, 'orders'));
       orders = orderSnap.docs.map(d => ({ id: d.id, ...d.data() })) as Order[];
+      if (costsSnap.exists()) {
+        costConfig = { ...DEFAULT_COST_CONFIG, ...(costsSnap.data() as Partial<CostConfig>) };
+      }
     } catch (error) {
       console.error('Error al cargar datos de ruta:', error);
     } finally {
@@ -120,9 +139,31 @@
     return `${date.getFullYear() - 1}`;
   }
 
-  async function updateSalesAndAccounting(garafonesSold: number, kmDelta: number) {
+  function getOrderUnitPrice(order: Order): number {
+    if (typeof order.clientPrecioGarrafon === 'number' && order.clientPrecioGarrafon > 0) {
+      return order.clientPrecioGarrafon;
+    }
+    const client = clients.find(c => c.id === order.clientId);
+    return obtenerPrecioCliente(client, costConfig);
+  }
+
+  function getOrderClientBalance(order: Order): number {
+    const client = clients.find(c => c.id === order.clientId);
+    if (client && typeof client.saldoCuenta === 'number') {
+      return client.saldoCuenta;
+    }
+    return Number(order.clientSaldoCuenta) || 0;
+  }
+
+  async function updateSalesAndAccounting(
+    garafonesSold: number,
+    kmDelta: number,
+    settlement: OrderPaymentSettlement
+  ) {
     const safeSold = Math.max(0, Number(garafonesSold) || 0);
     const safeKm = Math.max(0, Number(kmDelta) || 0);
+    const safePaid = Math.max(0, Number(settlement.montoPagado) || 0);
+    const safeSaldoGenerado = Number(settlement.saldoGenerado) || 0;
     const now = new Date();
     const curWeek = getWeekMondayKey(now);
     const prevWeek = getPrevWeekMondayKey(now);
@@ -139,63 +180,75 @@
     let semanaAnterior = Number(data.semanaAnterior) || 0;
     let kmSemanaActual = Number(data.kmSemanaActual) || 0;
     let kmSemanaAnterior = Number(data.kmSemanaAnterior) || 0;
+    let cobradoSemanaActual = Number(data.cobradoSemanaActual) || 0;
     const savedWeek = data.weekKey || '';
 
     if (savedWeek === curWeek) {
       semanaActual += safeSold;
       kmSemanaActual += safeKm;
+      cobradoSemanaActual += safePaid;
     } else if (savedWeek === prevWeek) {
       semanaAnterior = semanaActual;
       semanaActual = safeSold;
       kmSemanaAnterior = kmSemanaActual;
       kmSemanaActual = safeKm;
+      cobradoSemanaActual = safePaid;
     } else {
       semanaAnterior = 0;
       semanaActual = safeSold;
       kmSemanaAnterior = 0;
       kmSemanaActual = safeKm;
+      cobradoSemanaActual = safePaid;
     }
 
     let mesActual = Number(data.mesActual) || 0;
     let mesAnterior = Number(data.mesAnterior) || 0;
     let kmMesActual = Number(data.kmMesActual) || 0;
     let kmMesAnterior = Number(data.kmMesAnterior) || 0;
+    let cobradoMesActual = Number(data.cobradoMesActual) || 0;
     const savedMonth = data.monthKey || '';
 
     if (savedMonth === curMonth) {
       mesActual += safeSold;
       kmMesActual += safeKm;
+      cobradoMesActual += safePaid;
     } else if (savedMonth === prevMonth) {
       mesAnterior = mesActual;
       mesActual = safeSold;
       kmMesAnterior = kmMesActual;
       kmMesActual = safeKm;
+      cobradoMesActual = safePaid;
     } else {
       mesAnterior = 0;
       mesActual = safeSold;
       kmMesAnterior = 0;
       kmMesActual = safeKm;
+      cobradoMesActual = safePaid;
     }
 
     let anioActual = Number(data.anioActual) || 0;
     let anioAnterior = Number(data.anioAnterior) || 0;
     let kmAnioActual = Number(data.kmAnioActual) || 0;
     let kmAnioAnterior = Number(data.kmAnioAnterior) || 0;
+    let cobradoAnioActual = Number(data.cobradoAnioActual) || 0;
     const savedYear = data.yearKey || '';
 
     if (savedYear === curYear) {
       anioActual += safeSold;
       kmAnioActual += safeKm;
+      cobradoAnioActual += safePaid;
     } else if (savedYear === prevYear) {
       anioAnterior = anioActual;
       anioActual = safeSold;
       kmAnioAnterior = kmAnioActual;
       kmAnioActual = safeKm;
+      cobradoAnioActual = safePaid;
     } else {
       anioAnterior = 0;
       anioActual = safeSold;
       kmAnioAnterior = 0;
       kmAnioActual = safeKm;
+      cobradoAnioActual = safePaid;
     }
 
     const [maintSnap, costsSnap, reportSnap] = await Promise.all([
@@ -230,7 +283,7 @@
 
     const monthsMap = { ...(currentReport.months || {}) };
     const prevMonthLedger = construirInformeMensual(curMonth, monthsMap[curMonth], currentCostCfg);
-    monthsMap[curMonth] = construirInformeMensual(
+    const updatedMonthLedger = construirInformeMensual(
       curMonth,
       {
         ...prevMonthLedger,
@@ -239,6 +292,11 @@
       },
       currentCostCfg
     );
+    monthsMap[curMonth] = {
+      ...updatedMonthLedger,
+      cobradoReal: (Number(prevMonthLedger.cobradoReal) || 0) + safePaid,
+      saldoGeneradoMes: (Number(prevMonthLedger.saldoGeneradoMes) || 0) + safeSaldoGenerado
+    };
 
     await Promise.all([
       setDoc(
@@ -258,7 +316,10 @@
           kmMesActual,
           kmMesAnterior,
           kmAnioActual,
-          kmAnioAnterior
+          kmAnioAnterior,
+          cobradoSemanaActual,
+          cobradoMesActual,
+          cobradoAnioActual
         },
         { merge: true }
       ),
@@ -315,6 +376,8 @@
         }
       }
 
+      const precioUnitario = obtenerPrecioCliente(client, costConfig);
+
       await setDoc(orderRef, {
         clientId: client.id,
         clientName: client.name,
@@ -322,6 +385,8 @@
         address: client.address || 'Sin dirección',
         mapLink: client.mapLink || '',
         garafones: Number(customGarafones) || 1,
+        clientPrecioGarrafon: precioUnitario,
+        clientSaldoCuenta: Number(client.saldoCuenta) || 0,
         status: 'pendiente',
         createdAt: serverTimestamp()
       });
@@ -451,17 +516,46 @@
   function openDeliverModal(order: Order) {
     if (delivering) return;
     orderToDeliver = order;
-    emptyReturned = Number(order.garafones) || 0;
+    const qty = Number(order.garafones) || 0;
+    emptyReturned = qty;
     brokenReturned = 0;
+    deliverUnitPrice = getOrderUnitPrice(order);
+    amountReceived = Number((qty * deliverUnitPrice).toFixed(2));
+    applyChangeAsCredit = false;
     showDeliverModal = true;
+  }
+
+  let activeSettlement = $derived.by<OrderPaymentSettlement | null>(() => {
+    if (!orderToDeliver) return null;
+    return calcularLiquidacionEntrega({
+      garrafones: Number(orderToDeliver.garafones) || 0,
+      precioUnitario: Number(deliverUnitPrice) || 0,
+      montoRecibido: Number(amountReceived) || 0,
+      saldoActualCliente: getOrderClientBalance(orderToDeliver),
+      aplicarCambioASaldo: applyChangeAsCredit
+    });
+  });
+
+  function setPaymentPreset(mode: 'full' | 'unpaid' | 'half') {
+    if (!orderToDeliver) return;
+    const total = (Number(orderToDeliver.garafones) || 0) * (Number(deliverUnitPrice) || 0);
+    applyChangeAsCredit = false;
+    if (mode === 'full') {
+      amountReceived = Number(total.toFixed(2));
+    } else if (mode === 'unpaid') {
+      amountReceived = 0;
+    } else {
+      amountReceived = Number((total / 2).toFixed(2));
+    }
   }
 
   async function confirmDelivery(e: Event) {
     e.preventDefault();
-    if (!orderToDeliver || delivering) return;
+    if (!orderToDeliver || !activeSettlement || delivering) return;
 
     delivering = true;
     const currentOrder = orderToDeliver;
+    const settlement = activeSettlement;
     const soldQty = Number(currentOrder.garafones) || 0;
     const goodQty = Number(emptyReturned) || 0;
     const brokenQty = Number(brokenReturned) || 0;
@@ -471,7 +565,7 @@
       const now = new Date();
       const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 
-      await updateSalesAndAccounting(soldQty, kmPerStop);
+      await updateSalesAndAccounting(soldQty, kmPerStop, settlement);
 
       const clientRef = doc(db, 'clients', currentOrder.clientId);
       const client = clients.find(c => c.id === currentOrder.clientId);
@@ -514,6 +608,12 @@
         const nuevosPrestados = Math.max(0, currentPrestados + diferenciaEnvases);
         const nuevosRotos = currentRotos + brokenQty;
 
+        const currentEntregasConSaldo = Number(client.entregasConSaldo) || 0;
+        const nextEntregasConSaldo =
+          settlement.nuevoSaldoCliente !== 0
+            ? Math.max(1, currentEntregasConSaldo + (settlement.saldoGenerado !== 0 ? 1 : 0))
+            : 0;
+
         await updateDoc(clientRef, {
           lastDelivery: todayStr,
           history: currentHistory,
@@ -521,7 +621,11 @@
           defaultGarafones: newDefaultGarafones,
           garrafonesHistory: currentGarafonesHistory,
           prestados: nuevosPrestados,
-          rotos: nuevosRotos
+          rotos: nuevosRotos,
+          precioGarrafon: deliverUnitPrice,
+          saldoCuenta: settlement.nuevoSaldoCliente,
+          entregasConSaldo: nextEntregasConSaldo,
+          ultimaActualizacionSaldo: todayStr
         });
       }
 
@@ -599,7 +703,7 @@
   <div class="flex flex-col sm:flex-row justify-between items-center text-center sm:text-left gap-4 bg-slate-800/60 p-4 rounded-xl border border-slate-700">
     <div>
       <h2 class="text-xl font-bold text-cyan-300">🚚 Ruta de Entregas del Día</h2>
-      <p class="text-xs text-slate-400">Tus pendientes en la calle. Al confirmar la entrega, registra envases buenos, rotos y frecuencia.</p>
+      <p class="text-xs text-slate-400">Tus pendientes en la calle. Al confirmar la entrega, registra envases, cobro y saldo.</p>
     </div>
     <button 
       onclick={() => showNewOrderModal = true}
@@ -658,12 +762,18 @@
     <div class="grid grid-cols-1 gap-4">
       {#each orderedPendingOrders as order}
         {@const phone = getOrderPhone(order)}
+        {@const unitPrice = getOrderUnitPrice(order)}
+        {@const estimatedTotal = (Number(order.garafones) || 0) * unitPrice}
+        {@const balanceInfo = describirSaldoCuenta(getOrderClientBalance(order))}
         <div class="bg-slate-800/90 border-2 border-cyan-500/40 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 shadow-xl">
           <div class="space-y-1.5 flex-grow">
-            <div class="flex items-center gap-3">
+            <div class="flex flex-wrap items-center gap-2">
               <h3 class="font-black text-lg text-slate-100">{order.clientName}</h3>
               <span class="text-xs bg-cyan-950 px-3 py-1 rounded-full border border-cyan-700 text-cyan-300 font-bold">
-                💧 {order.garafones} Garrafón(es)
+                💧 {order.garafones} Garrafón(es) · ${unitPrice} (${estimatedTotal.toFixed(0)})
+              </span>
+              <span class="text-xs px-2.5 py-1 rounded-full border font-bold {balanceInfo.estado === 'debe' ? 'bg-rose-950/70 text-rose-300 border-rose-800' : balanceInfo.estado === 'a_favor' ? 'bg-emerald-950/70 text-emerald-300 border-emerald-800' : 'bg-slate-900 text-slate-300 border-slate-700'}">
+                {balanceInfo.etiqueta}
               </span>
             </div>
             
@@ -709,10 +819,12 @@
     </div>
   {/if}
 
-  <!-- Modal de Doble Check: Buenos y Rotos -->
-  {#if showDeliverModal && orderToDeliver}
+  <!-- Modal de Doble Check: Buenos, Rotos y Cobro/Saldo -->
+  {#if showDeliverModal && orderToDeliver && activeSettlement}
+    {@const prevBalanceInfo = describirSaldoCuenta(getOrderClientBalance(orderToDeliver))}
+    {@const nextBalanceInfo = describirSaldoCuenta(activeSettlement.nuevoSaldoCliente)}
     <div class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm flex justify-center items-center p-4 z-50">
-      <div class="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-2xl">
+      <div class="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto">
         <div class="flex justify-between items-center border-b border-slate-800 pb-3">
           <h3 class="text-lg font-bold text-cyan-300">Confirmar Entrega: {orderToDeliver.clientName}</h3>
           <button
@@ -724,11 +836,97 @@
         </div>
 
         <div class="bg-slate-950/70 p-3 rounded-xl border border-slate-800 text-xs space-y-1 text-slate-300">
-          <p>📦 Garrafones entregados (llenos): <strong class="text-cyan-300 text-sm">{orderToDeliver.garafones}</strong></p>
-          <p class="text-slate-400">Verifica el estado de los envases que te devolvió el cliente para actualizar su cuenta.</p>
+          <div class="flex justify-between">
+            <span>📦 Garrafones entregados:</span>
+            <strong class="text-cyan-300 text-sm">{orderToDeliver.garafones}</strong>
+          </div>
+          <div class="flex justify-between">
+            <span>💵 Total del pedido:</span>
+            <strong class="text-emerald-300 text-sm">${activeSettlement.totalPedido.toFixed(2)}</strong>
+          </div>
+          <div class="flex justify-between">
+            <span>Saldo anterior:</span>
+            <strong>{prevBalanceInfo.etiqueta}</strong>
+          </div>
         </div>
 
         <form onsubmit={confirmDelivery} class="space-y-4 text-sm">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs text-slate-400 mb-1">Precio unitario ($)</label>
+              <input
+                type="number"
+                min="0"
+                step="0.5"
+                bind:value={deliverUnitPrice}
+                required
+                disabled={delivering}
+                class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-slate-100 font-bold focus:border-cyan-400 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label class="block text-xs text-slate-400 mb-1">Monto recibido ($)</label>
+              <input
+                type="number"
+                min="0"
+                step="0.5"
+                bind:value={amountReceived}
+                required
+                disabled={delivering}
+                class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-emerald-300 font-bold focus:border-emerald-400 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div class="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onclick={() => setPaymentPreset('full')}
+              class="text-xs px-3 py-1.5 rounded-lg bg-emerald-950/80 hover:bg-emerald-900 text-emerald-300 border border-emerald-700/60 font-semibold cursor-pointer"
+            >Pagó completo</button>
+            <button
+              type="button"
+              onclick={() => setPaymentPreset('half')}
+              class="text-xs px-3 py-1.5 rounded-lg bg-amber-950/80 hover:bg-amber-900 text-amber-300 border border-amber-700/60 font-semibold cursor-pointer"
+            >Pago parcial</button>
+            <button
+              type="button"
+              onclick={() => setPaymentPreset('unpaid')}
+              class="text-xs px-3 py-1.5 rounded-lg bg-rose-950/80 hover:bg-rose-900 text-rose-300 border border-rose-700/60 font-semibold cursor-pointer"
+            >No pagó (fiado)</button>
+          </div>
+
+          {#if amountReceived > activeSettlement.totalPedido}
+            <label class="flex items-center gap-2 bg-emerald-950/40 border border-emerald-800/60 rounded-lg p-2.5 text-xs text-emerald-200 cursor-pointer">
+              <input
+                type="checkbox"
+                bind:checked={applyChangeAsCredit}
+                disabled={delivering}
+                class="rounded border-emerald-600"
+              />
+              <span>
+                No tengo cambio: guardar <strong>${(amountReceived - activeSettlement.totalPedido).toFixed(2)}</strong> como saldo a favor del cliente
+              </span>
+            </label>
+          {/if}
+
+          <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-3 text-xs space-y-1">
+            <div class="flex justify-between text-slate-300">
+              <span>Estado de este pedido:</span>
+              <strong class="text-cyan-300 uppercase">{activeSettlement.estadoPago.replace('_', ' ')}</strong>
+            </div>
+            {#if activeSettlement.cambioEntregado > 0}
+              <div class="flex justify-between text-emerald-300">
+                <span>Cambio a devolver en mano:</span>
+                <strong>${activeSettlement.cambioEntregado.toFixed(2)}</strong>
+              </div>
+            {/if}
+            <div class="flex justify-between text-slate-200">
+              <span>Nuevo saldo del cliente:</span>
+              <strong>{nextBalanceInfo.etiqueta}</strong>
+            </div>
+          </div>
+
           <div>
             <label class="block text-xs text-slate-400 mb-1">Envases vacíos en <strong>buen estado</strong> devueltos</label>
             <input 

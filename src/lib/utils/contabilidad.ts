@@ -1,7 +1,12 @@
+
 import type {
+  ClientBillingFields,
   CostConfig,
   MaintenanceState,
-  MonthlyLedgerItem
+  MonthlyLedgerItem,
+  OrderPaymentSettlement,
+  PaymentStatus,
+  SalesPredictionSummary
 } from '$lib/types/purificadora';
 
 export const DEFAULT_COST_CONFIG: CostConfig = {
@@ -162,6 +167,148 @@ export function construirInformeMensual(
     costoOsmosis,
     costoFijosProrrateados,
     costoTotal,
-    utilidadNeta
+    utilidadNeta,
+    cobradoReal: Number(record?.cobradoReal) || 0,
+    saldoGeneradoMes: Number(record?.saldoGeneradoMes) || 0
+  };
+}
+
+// --- Helpers de tarifa libre, saldos a favor/en contra y predicción ---
+
+function redondearMoneda(valor: number): number {
+  return Math.round((Number(valor) || 0) * 100) / 100;
+}
+
+export function obtenerPrecioCliente(
+  client: ClientBillingFields | undefined,
+  config?: CostConfig
+): number {
+  const tarifaCliente = Number(client?.precioGarrafon);
+  if (Number.isFinite(tarifaCliente) && tarifaCliente > 0) {
+    return tarifaCliente;
+  }
+  const baseConfig = Number(config?.precioGarrafon);
+  return Number.isFinite(baseConfig) && baseConfig > 0
+    ? baseConfig
+    : DEFAULT_COST_CONFIG.precioGarrafon;
+}
+
+export function calcularLiquidacionEntrega(params: {
+  garrafones: number;
+  precioUnitario: number;
+  montoRecibido: number;
+  saldoActualCliente?: number;
+  aplicarCambioASaldo?: boolean;
+}): OrderPaymentSettlement {
+  const garrafones = Math.max(0, Number(params.garrafones) || 0);
+  const precioUnitario = Math.max(0, Number(params.precioUnitario) || 0);
+  const totalPedido = redondearMoneda(garrafones * precioUnitario);
+  const montoRecibido = Math.max(0, Number(params.montoRecibido) || 0);
+  const saldoActual = redondearMoneda(params.saldoActualCliente || 0);
+  const aplicarCambioASaldo = Boolean(params.aplicarCambioASaldo);
+
+  const diferencia = redondearMoneda(totalPedido - montoRecibido);
+  let cambioEntregado = 0;
+  let saldoGenerado = 0;
+  let estadoPago: PaymentStatus = 'pagado';
+
+  if (montoRecibido <= 0 && totalPedido > 0) {
+    saldoGenerado = totalPedido;
+    estadoPago = 'pendiente';
+  } else if (diferencia > 0) {
+    saldoGenerado = diferencia;
+    estadoPago = 'parcial';
+  } else if (diferencia < 0) {
+    const sobrante = redondearMoneda(Math.abs(diferencia));
+    if (aplicarCambioASaldo) {
+      saldoGenerado = -sobrante; // negativo = saldo a favor del cliente
+      estadoPago = 'saldo_a_favor';
+    } else {
+      cambioEntregado = sobrante;
+      saldoGenerado = 0;
+      estadoPago = 'pagado';
+    }
+  } else {
+    estadoPago = 'pagado';
+  }
+
+  const nuevoSaldoCliente = redondearMoneda(saldoActual + saldoGenerado);
+
+  return {
+    precioUnitario,
+    totalPedido,
+    montoPagado: redondearMoneda(montoRecibido),
+    cambioEntregado,
+    aplicarCambioASaldo,
+    saldoGenerado,
+    nuevoSaldoCliente,
+    estadoPago
+  };
+}
+
+export function describirSaldoCuenta(saldoCuenta?: number): {
+  estado: 'corriente' | 'debe' | 'a_favor';
+  monto: number;
+  etiqueta: string;
+} {
+  const saldo = redondearMoneda(saldoCuenta || 0);
+  if (saldo > 0) {
+    return { estado: 'debe', monto: saldo, etiqueta: `Debe $${saldo.toFixed(2)}` };
+  }
+  if (saldo < 0) {
+    const favor = Math.abs(saldo);
+    return { estado: 'a_favor', monto: favor, etiqueta: `A favor $${favor.toFixed(2)}` };
+  }
+  return { estado: 'corriente', monto: 0, etiqueta: 'Al corriente' };
+}
+
+export interface ClientForecastInput extends ClientBillingFields {
+  defaultGarafones?: number;
+  frecuenciaDias?: number;
+  activo?: boolean;
+}
+
+export function calcularPrediccionVentas(
+  clients: ClientForecastInput[],
+  config?: CostConfig
+): SalesPredictionSummary {
+  let semanalProbable = 0;
+  let ingresoSemanalProbable = 0;
+  let activos = 0;
+
+  for (const c of clients) {
+    if (c.activo === false) continue;
+    const garrafones = Math.max(0, Number(c.defaultGarafones) || 0);
+    if (garrafones <= 0) continue;
+
+    const frecuencia = Math.max(1, Number(c.frecuenciaDias) || 7);
+    const demandaSemanal = (garrafones * 7) / frecuencia;
+    const precio = obtenerPrecioCliente(c, config);
+
+    semanalProbable += demandaSemanal;
+    ingresoSemanalProbable += demandaSemanal * precio;
+    activos += 1;
+  }
+
+  const diaProbable = semanalProbable / 7;
+  const mesProbable = semanalProbable * 4.33;
+
+  return {
+    dia: {
+      garrafonesConservador: Math.floor(diaProbable * 0.8),
+      garrafonesProbable: Math.round(diaProbable),
+      ingresoProbable: redondearMoneda((ingresoSemanalProbable / 7))
+    },
+    semana: {
+      garrafonesConservador: Math.floor(semanalProbable * 0.85),
+      garrafonesProbable: Math.round(semanalProbable),
+      ingresoProbable: redondearMoneda(ingresoSemanalProbable)
+    },
+    mes: {
+      garrafonesConservador: Math.floor(mesProbable * 0.85),
+      garrafonesProbable: Math.round(mesProbable),
+      ingresoProbable: redondearMoneda(ingresoSemanalProbable * 4.33)
+    },
+    clientesActivosEvaluados: activos
   };
 }

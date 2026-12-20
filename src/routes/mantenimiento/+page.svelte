@@ -13,7 +13,9 @@
     DEFAULT_COST_CONFIG,
     DEFAULT_MAINTENANCE_STATE,
     calcularCostosUnitarios,
-    construirInformeMensual
+    calcularPrediccionVentas,
+    construirInformeMensual,
+    describirSaldoCuenta
   } from '$lib/utils/contabilidad';
 
   interface ClientLocationItem {
@@ -25,6 +27,9 @@
     lng?: number | null;
     defaultGarafones?: number;
     frecuenciaDias?: number;
+    precioGarrafon?: number;
+    saldoCuenta?: number;
+    activo?: boolean;
   }
 
   let maint = $state<MaintenanceState>({ ...DEFAULT_MAINTENANCE_STATE });
@@ -37,10 +42,10 @@
   let showCostEditor = $state(false);
   let savingCosts = $state(false);
 
-  // Estado bajo demanda para el Mapa de Calor
+  // Estado bajo demanda para el Mapa de Calor + datos de cartera/predicción
   let showHeatmap = $state(false);
   let loadingHeatmapClients = $state(false);
-  let heatmapClients = $state<ClientLocationItem[]>([]);
+  let clientsData = $state<ClientLocationItem[]>([]);
   let heatmapLoadedOnce = $state(false);
 
   let rawSales = $state<SalesCounters>({
@@ -55,7 +60,10 @@
     kmMesActual: 0,
     kmMesAnterior: 0,
     kmAnioActual: 0,
-    kmAnioAnterior: 0
+    kmAnioAnterior: 0,
+    cobradoSemanaActual: 0,
+    cobradoMesActual: 0,
+    cobradoAnioActual: 0
   });
 
   let reportDoc = $state<AccountingReportDoc>({
@@ -115,6 +123,15 @@
     return `$${(Number(val) || 0).toFixed(2)}`;
   }
 
+  async function loadClientsSnapshot() {
+    const snap = await getDocs(collection(db, 'clients'));
+    clientsData = snap.docs.map(d => ({
+      id: d.id,
+      ...d.data()
+    })) as ClientLocationItem[];
+    heatmapLoadedOnce = true;
+  }
+
   async function loadData() {
     try {
       loading = true;
@@ -163,6 +180,8 @@
           totalFiltrosAllTime: Number(r.totalFiltrosAllTime) || 0
         };
       }
+
+      await loadClientsSnapshot();
     } catch (error) {
       console.error('Error al cargar datos de mantenimiento y contabilidad:', error);
     } finally {
@@ -181,12 +200,7 @@
 
     try {
       loadingHeatmapClients = true;
-      const snap = await getDocs(collection(db, 'clients'));
-      heatmapClients = snap.docs.map(d => ({
-        id: d.id,
-        ...d.data()
-      })) as ClientLocationItem[];
-      heatmapLoadedOnce = true;
+      await loadClientsSnapshot();
     } catch (error) {
       console.error('Error al cargar ubicaciones de clientes para mapa de calor:', error);
       alert('No se pudieron cargar las ubicaciones de los clientes.');
@@ -330,11 +344,13 @@
     let weekPrev = 0;
     let kmWeek = 0;
     let kmWeekPrev = 0;
+    let cobradoWeek = 0;
     if (rawSales.weekKey === curWeek) {
       weekTotal = Number(rawSales.semanaActual) || 0;
       weekPrev = Number(rawSales.semanaAnterior) || 0;
       kmWeek = Number(rawSales.kmSemanaActual) || 0;
       kmWeekPrev = Number(rawSales.kmSemanaAnterior) || 0;
+      cobradoWeek = Number(rawSales.cobradoSemanaActual) || 0;
     } else if (rawSales.weekKey === prevWeek) {
       weekTotal = 0;
       weekPrev = Number(rawSales.semanaActual) || 0;
@@ -346,11 +362,13 @@
     let monthPrev = 0;
     let kmMonth = 0;
     let kmMonthPrev = 0;
+    let cobradoMonth = 0;
     if (rawSales.monthKey === curMonth) {
       monthTotal = Number(rawSales.mesActual) || 0;
       monthPrev = Number(rawSales.mesAnterior) || 0;
       kmMonth = Number(rawSales.kmMesActual) || 0;
       kmMonthPrev = Number(rawSales.kmMesAnterior) || 0;
+      cobradoMonth = Number(rawSales.cobradoMesActual) || 0;
     } else if (rawSales.monthKey === prevMonth) {
       monthTotal = 0;
       monthPrev = Number(rawSales.mesActual) || 0;
@@ -362,11 +380,13 @@
     let yearPrev = 0;
     let kmYear = 0;
     let kmYearPrev = 0;
+    let cobradoYear = 0;
     if (rawSales.yearKey === curYear) {
       yearTotal = Number(rawSales.anioActual) || 0;
       yearPrev = Number(rawSales.anioAnterior) || 0;
       kmYear = Number(rawSales.kmAnioActual) || 0;
       kmYearPrev = Number(rawSales.kmAnioAnterior) || 0;
+      cobradoYear = Number(rawSales.cobradoAnioActual) || 0;
     } else if (rawSales.yearKey === prevYear) {
       yearTotal = 0;
       yearPrev = Number(rawSales.anioActual) || 0;
@@ -386,7 +406,10 @@
       kmMonth,
       kmMonthPrev,
       kmYear,
-      kmYearPrev
+      kmYearPrev,
+      cobradoWeek,
+      cobradoMonth,
+      cobradoYear
     };
   });
 
@@ -407,7 +430,6 @@
     const gasPrice = Number(costConfig.precioGasolinaLitro) || 0;
     const gasPerKm = gasPrice / kmPerLiter;
 
-    // Semana actual y semana anterior (ventas directas + gasolina de ruta)
     const weekSales = stats.weekTotal * price;
     const weekExpenses = stats.weekTotal * directPerUnit + stats.kmWeek * gasPerKm;
     const weekProfit = weekSales - weekExpenses;
@@ -416,7 +438,6 @@
     const weekPrevExpenses = stats.weekPrev * directPerUnit + stats.kmWeekPrev * gasPerKm;
     const weekPrevProfit = weekPrevSales - weekPrevExpenses;
 
-    // Mes actual y mes anterior (toma informe mensual si existe; si no, calcula con ventas/km)
     const curMonthData = reportDoc.months?.[curMonthKey]
       ? construirInformeMensual(curMonthKey, reportDoc.months[curMonthKey], costConfig)
       : null;
@@ -445,7 +466,6 @@
         : stats.monthPrev * directPerUnit + stats.kmMonthPrev * gasPerKm;
     const monthPrevProfit = monthPrevSales - monthPrevExpenses;
 
-    // Año actual y año anterior
     const sumYearFromReports = (yr: string) => {
       const entries = Object.entries(reportDoc.months || {})
         .filter(([k]) => k.startsWith(`${yr}-`))
@@ -490,6 +510,35 @@
       yearPrevProfit
     };
   });
+
+  // Cartera de clientes: por cobrar (en contra) vs. saldos a favor (tú les debes)
+  let portfolioSummary = $derived.by(() => {
+    let porCobrar = 0;
+    let aFavorClientes = 0;
+    let clientesConAdeudo = 0;
+    let clientesConSaldoAFavor = 0;
+
+    for (const c of clientsData) {
+      const info = describirSaldoCuenta(c.saldoCuenta);
+      if (info.estado === 'debe') {
+        porCobrar += info.monto;
+        clientesConAdeudo += 1;
+      } else if (info.estado === 'a_favor') {
+        aFavorClientes += info.monto;
+        clientesConSaldoAFavor += 1;
+      }
+    }
+
+    return {
+      porCobrar,
+      aFavorClientes,
+      clientesConAdeudo,
+      clientesConSaldoAFavor
+    };
+  });
+
+  // Predicción de ventas por día, semana y mes
+  let salesPrediction = $derived.by(() => calcularPrediccionVentas(clientsData, costConfig));
 
   let unitCosts = $derived.by(() =>
     calcularCostosUnitarios({
@@ -589,6 +638,7 @@
         }`
       );
       lines.push(`Ingresos estimados: ${formatMoney(r.ingresosEstimados)}`);
+      lines.push(`Cobrado real registrado: ${formatMoney(r.cobradoReal || 0)}`);
       lines.push(`Insumos directos (tapa/sello/jabón): ${formatMoney(r.costoInsumosDirectos)}`);
       lines.push(`Gasolina: ${formatMoney(r.costoGasolina)}`);
       lines.push(`Filtros: ${formatMoney(r.costoFiltros)}`);
@@ -638,7 +688,7 @@
   <div class="flex flex-col sm:flex-row justify-between items-center text-center sm:text-left gap-4 bg-slate-800/60 p-4 rounded-xl border border-slate-700">
     <div>
       <h2 class="text-xl font-bold text-cyan-300">⚙️ Mantenimiento de Equipos & Contabilidad</h2>
-      <p class="text-xs text-slate-400">Supervisa tus sistemas de purificación, costos reales por garrafón e informes.</p>
+      <p class="text-xs text-slate-400">Supervisa purificación, cobro real, cartera, predicción y costos por garrafón.</p>
     </div>
     <button
       type="button"
@@ -755,7 +805,6 @@
       </div>
 
       <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <!-- Semana -->
         <div class="bg-slate-800/80 border border-emerald-800/40 p-4 rounded-xl text-center space-y-1.5 shadow-md min-w-0">
           <span class="text-xs text-slate-400 uppercase font-semibold">Ganancia Semana</span>
           <div class="text-2xl sm:text-3xl font-black {moneySummary.weekProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'}">
@@ -764,12 +813,12 @@
           <p class="text-[11px] text-slate-300">
             Ventas <strong class="text-cyan-300">{formatMoney(moneySummary.weekSales)}</strong> − Gastos <strong class="text-amber-300">{formatMoney(moneySummary.weekExpenses)}</strong>
           </p>
+          <p class="text-[10px] text-emerald-300/90">Cobrado real: <strong>{formatMoney(stats.cobradoWeek)}</strong></p>
           <div class="pt-1 border-t border-slate-700/70 text-[11px] text-slate-400">
             Semana anterior: <strong class="text-slate-200">{formatMoney(moneySummary.weekPrevProfit)}</strong>
           </div>
         </div>
 
-        <!-- Mes -->
         <div class="bg-slate-800/80 border border-emerald-700/60 p-4 rounded-xl text-center space-y-1.5 shadow-md min-w-0">
           <span class="text-xs text-slate-400 uppercase font-semibold">Ganancia Mes</span>
           <div class="text-2xl sm:text-3xl font-black {moneySummary.monthProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'}">
@@ -778,12 +827,12 @@
           <p class="text-[11px] text-slate-300">
             Ventas <strong class="text-cyan-300">{formatMoney(moneySummary.monthSales)}</strong> − Gastos <strong class="text-amber-300">{formatMoney(moneySummary.monthExpenses)}</strong>
           </p>
+          <p class="text-[10px] text-emerald-300/90">Cobrado real: <strong>{formatMoney(stats.cobradoMonth)}</strong></p>
           <div class="pt-1 border-t border-slate-700/70 text-[11px] text-slate-400">
             Mes anterior: <strong class="text-slate-200">{formatMoney(moneySummary.monthPrevProfit)}</strong>
           </div>
         </div>
 
-        <!-- Año -->
         <div class="bg-slate-800/80 border border-emerald-800/40 p-4 rounded-xl text-center space-y-1.5 shadow-md min-w-0">
           <span class="text-xs text-slate-400 uppercase font-semibold">Ganancia Año</span>
           <div class="text-2xl sm:text-3xl font-black {moneySummary.yearProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'}">
@@ -792,9 +841,55 @@
           <p class="text-[11px] text-slate-300">
             Ventas <strong class="text-cyan-300">{formatMoney(moneySummary.yearSales)}</strong> − Gastos <strong class="text-amber-300">{formatMoney(moneySummary.yearExpenses)}</strong>
           </p>
+          <p class="text-[10px] text-emerald-300/90">Cobrado real: <strong>{formatMoney(stats.cobradoYear)}</strong></p>
           <div class="pt-1 border-t border-slate-700/70 text-[11px] text-slate-400">
             Año anterior: <strong class="text-slate-200">{formatMoney(moneySummary.yearPrevProfit)}</strong>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- SECCIÓN 1C: CARTERA (POR COBRAR VS. SALDOS A FAVOR) -->
+    <div class="space-y-3">
+      <h3 class="font-bold text-slate-200 text-sm text-center sm:text-left">🧾 Cartera y Saldos de Clientes</h3>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div class="bg-slate-800/80 border border-rose-800/60 p-4 rounded-xl space-y-1">
+          <span class="text-xs text-rose-300 uppercase font-semibold">Por Cobrar (Saldo en Contra)</span>
+          <div class="text-2xl font-black text-rose-400">{formatMoney(portfolioSummary.porCobrar)}</div>
+          <p class="text-[11px] text-slate-400">{portfolioSummary.clientesConAdeudo} cliente(s) con adeudo pendiente</p>
+        </div>
+        <div class="bg-slate-800/80 border border-emerald-800/60 p-4 rounded-xl space-y-1">
+          <span class="text-xs text-emerald-300 uppercase font-semibold">Saldos a Favor (Tú Les Debes)</span>
+          <div class="text-2xl font-black text-emerald-400">{formatMoney(portfolioSummary.aFavorClientes)}</div>
+          <p class="text-[11px] text-slate-400">{portfolioSummary.clientesConSaldoAFavor} cliente(s) con crédito a favor</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- SECCIÓN 1D: PREDICCIÓN DE VENTAS (DÍA / SEMANA / MES) -->
+    <div class="space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2 text-center sm:text-left">
+        <h3 class="font-bold text-slate-200 text-sm">🔮 Predicción de Ventas (Día / Semana / Mes)</h3>
+        <span class="text-[11px] text-slate-400">Basada en {salesPrediction.clientesActivosEvaluados} clientes activos, frecuencia y tarifa propia</span>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div class="bg-slate-800/80 border border-cyan-800/50 p-4 rounded-xl text-center space-y-1">
+          <span class="text-xs text-slate-400 uppercase font-semibold">Estimado Hoy (Día)</span>
+          <div class="text-2xl font-black text-cyan-300">{salesPrediction.dia.garrafonesProbable} garrafones</div>
+          <p class="text-[11px] text-slate-400">Conservador: {salesPrediction.dia.garrafonesConservador}</p>
+          <p class="text-xs text-emerald-300 font-bold">{formatMoney(salesPrediction.dia.ingresoProbable)}</p>
+        </div>
+        <div class="bg-slate-800/80 border border-cyan-800/50 p-4 rounded-xl text-center space-y-1">
+          <span class="text-xs text-slate-400 uppercase font-semibold">Estimado Semana</span>
+          <div class="text-2xl font-black text-cyan-300">{salesPrediction.semana.garrafonesProbable} garrafones</div>
+          <p class="text-[11px] text-slate-400">Conservador: {salesPrediction.semana.garrafonesConservador}</p>
+          <p class="text-xs text-emerald-300 font-bold">{formatMoney(salesPrediction.semana.ingresoProbable)}</p>
+        </div>
+        <div class="bg-slate-800/80 border border-cyan-800/50 p-4 rounded-xl text-center space-y-1">
+          <span class="text-xs text-slate-400 uppercase font-semibold">Estimado Mes</span>
+          <div class="text-2xl font-black text-cyan-300">{salesPrediction.mes.garrafonesProbable} garrafones</div>
+          <p class="text-[11px] text-slate-400">Conservador: {salesPrediction.mes.garrafonesConservador}</p>
+          <p class="text-xs text-emerald-300 font-bold">{formatMoney(salesPrediction.mes.ingresoProbable)}</p>
         </div>
       </div>
     </div>
@@ -1003,7 +1098,7 @@
             Cargando ubicaciones de clientes...
           </div>
         {:else}
-          <HeatmapClientes clients={heatmapClients} />
+          <HeatmapClientes clients={clientsData} />
         {/if}
       {/if}
     </div>

@@ -10,6 +10,7 @@
     addDoc,
     serverTimestamp
   } from 'firebase/firestore';
+  import { describirSaldoCuenta, obtenerPrecioCliente } from '$lib/utils/contabilidad';
 
   interface Client {
     id: string;
@@ -25,6 +26,10 @@
     frecuenciaDias: number;
     lastDelivery: string; // formato 'YYYY-MM-DD'
     history?: string[];
+    precioGarrafon?: number;
+    saldoCuenta?: number;
+    entregasConSaldo?: number;
+    ultimaActualizacionSaldo?: string;
   }
 
   interface Order {
@@ -35,6 +40,8 @@
     address: string;
     mapLink: string;
     garafones: number;
+    clientPrecioGarrafon?: number;
+    clientSaldoCuenta?: number;
     status: 'pendiente' | 'entregado';
     createdAt: any;
   }
@@ -45,9 +52,14 @@
   let showModal = $state(false);
   let savingClient = $state(false);
 
-  // Buscador y visibilidad del directorio general (contraído por defecto)
+  // Buscador, deudores (plegado por defecto) y directorio general
   let searchQuery = $state('');
+  let showDebtors = $state(false);
   let showDirectory = $state(false);
+
+  // Abonos / liquidaciones rápidos en Deudores
+  let paymentInputs = $state<Record<string, string>>({});
+  let settlingClientId = $state<string | null>(null);
 
   // Estados para levantar pedido desde Mostrador o Sugeridos
   let showNewOrderModal = $state(false);
@@ -62,6 +74,7 @@
     mapLink: '',
     coordsText: '',
     defaultGarafones: 2,
+    precioGarrafon: 25,
     prestados: 0,
     rotos: 0,
     frecuenciaDias: 4,
@@ -87,6 +100,26 @@
   function getEffectiveFrequency(client: Client): number {
     const freq = Number(client.frecuenciaDias);
     return Number.isFinite(freq) && freq > 0 ? freq : 4;
+  }
+
+  function getBalanceBadge(client: Client) {
+    const info = describirSaldoCuenta(client.saldoCuenta);
+    if (info.estado === 'debe') {
+      return {
+        text: `🔴 ${info.etiqueta}`,
+        class: 'bg-rose-950/70 text-rose-300 border-rose-800'
+      };
+    }
+    if (info.estado === 'a_favor') {
+      return {
+        text: `🟢 ${info.etiqueta}`,
+        class: 'bg-emerald-950/70 text-emerald-300 border-emerald-800'
+      };
+    }
+    return {
+      text: `⚪ ${info.etiqueta}`,
+      class: 'bg-slate-900/80 text-slate-300 border-slate-700'
+    };
   }
 
   function extractCoords(input: string): { lat: number; lng: number } | null {
@@ -136,6 +169,50 @@
     }
   }
 
+  async function registerAccountPayment(client: Client, amountToPay: number) {
+    const info = describirSaldoCuenta(client.saldoCuenta);
+    if (info.estado !== 'debe' || settlingClientId) return;
+
+    const monto = Math.round((Number(amountToPay) || 0) * 100) / 100;
+    if (!Number.isFinite(monto) || monto <= 0) {
+      alert('Ingresa un monto mayor a $0.');
+      return;
+    }
+
+    const deudaActual = info.monto;
+    const msg = monto >= deudaActual
+      ? `¿Marcar como pagado a ${client.name} ($${deudaActual.toFixed(2)})?`
+      : `¿Abonar $${monto.toFixed(2)} a ${client.name}?`;
+    if (!confirm(msg)) return;
+
+    settlingClientId = client.id;
+    try {
+      const nextSaldo = Math.round(((Number(client.saldoCuenta) || 0) + monto) * 100) / 100;
+      const todayKey = new Date().toISOString().slice(0, 10);
+
+      await setDoc(
+        doc(db, 'clients', client.id),
+        { saldoCuenta: nextSaldo, ultimaActualizacionSaldo: todayKey },
+        { merge: true }
+      );
+
+      clients = clients.map(c =>
+        c.id === client.id
+          ? { ...c, saldoCuenta: nextSaldo, ultimaActualizacionSaldo: todayKey }
+          : c
+      );
+
+      const nextInputs = { ...paymentInputs };
+      delete nextInputs[client.id];
+      paymentInputs = nextInputs;
+    } catch (error: any) {
+      console.error('Error al registrar pago:', error);
+      alert(`No se pudo actualizar el saldo (${error?.code || error?.message || 'error'}).`);
+    } finally {
+      settlingClientId = null;
+    }
+  }
+
   async function handleAddClient(e: Event) {
     e.preventDefault();
     if (savingClient) return;
@@ -144,6 +221,8 @@
     try {
       const parsedCoords = extractCoords(newClient.coordsText) || extractCoords(newClient.mapLink);
       const { coordsText, ...clientData } = newClient;
+      const tarifaLibre = Number(clientData.precioGarrafon);
+      const precioFinal = Number.isFinite(tarifaLibre) && tarifaLibre > 0 ? tarifaLibre : 25;
 
       await addDoc(collection(db, 'clients'), {
         ...clientData,
@@ -152,6 +231,9 @@
         address: clientData.address.trim(),
         mapLink: clientData.mapLink.trim(),
         defaultGarafones: Number(clientData.defaultGarafones) || 2,
+        precioGarrafon: precioFinal,
+        saldoCuenta: 0,
+        entregasConSaldo: 0,
         prestados: Number(clientData.prestados) || 0,
         rotos: Number(clientData.rotos) || 0,
         frecuenciaDias: getEffectiveFrequency(clientData as Client),
@@ -167,6 +249,7 @@
         mapLink: '',
         coordsText: '',
         defaultGarafones: 2,
+        precioGarrafon: 25,
         prestados: 0,
         rotos: 0,
         frecuenciaDias: 4,
@@ -227,6 +310,8 @@
         }
       }
 
+      const precioUnitario = obtenerPrecioCliente(client);
+
       await setDoc(orderRef, {
         clientId: client.id,
         clientName: client.name,
@@ -234,6 +319,8 @@
         address: client.address || 'Sin dirección',
         mapLink: client.mapLink || '',
         garafones: Number(customOrderGarafones) || 1,
+        clientPrecioGarrafon: precioUnitario,
+        clientSaldoCuenta: Number(client.saldoCuenta) || 0,
         status: 'pendiente',
         createdAt: serverTimestamp()
       });
@@ -325,13 +412,18 @@
     clients.filter(c => !pendingClientIds.has(c.id))
   );
 
+  let debtorClients = $derived(
+    clients
+      .filter(c => describirSaldoCuenta(c.saldoCuenta).estado === 'debe')
+      .sort((a, b) => (Number(a.saldoCuenta) || 0) - (Number(b.saldoCuenta) || 0))
+  );
+
   let suggestedClients = $derived(
     clients
       .filter(c => needsWaterToday(c))
       .sort((a, b) => {
         const remA = getRemainingDays(a);
         const remB = getRemainingDays(b);
-        // Los nuevos (null) van después de los vencidos/hoy; entre fechas, los más atrasados primero
         const scoreA = remA === null ? 1 : remA;
         const scoreB = remB === null ? 1 : remB;
         return scoreA - scoreB;
@@ -350,6 +442,10 @@
       return nameMatch || addressMatch;
     });
   });
+
+  let selectedOrderClient = $derived(
+    clients.find(c => c.id === selectedOrderClientId)
+  );
 </script>
 
 <div class="space-y-6">
@@ -357,7 +453,7 @@
   <div class="flex flex-col sm:flex-row justify-between items-center text-center sm:text-left gap-4 bg-slate-800/60 p-4 rounded-xl border border-slate-700">
     <div>
       <h2 class="text-xl font-bold text-cyan-300">Control de Clientes & Mostrador</h2>
-      <p class="text-xs text-slate-400">Gestión de perfiles, envases y alertas de frecuencia de compra.</p>
+      <p class="text-xs text-slate-400">Gestión de perfiles, tarifas libres, saldos y alertas de frecuencia.</p>
     </div>
     <div class="w-full sm:w-auto flex flex-col sm:flex-row gap-2">
       <button
@@ -379,7 +475,7 @@
     </div>
   </div>
 
-  <!-- Buscador Rápido + Resultados Inmediatos (arriba de Clientes Sugeridos) -->
+  <!-- Buscador Rápido + Resultados Inmediatos (arriba de Deudores y Clientes Sugeridos) -->
   <div class="bg-slate-800/60 border border-slate-700 rounded-xl p-4 space-y-3">
     <div class="relative flex items-center">
       <span class="absolute left-3 text-slate-400 text-sm pointer-events-none">🔍</span>
@@ -427,6 +523,8 @@
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
           {#each filteredClients as client}
             {@const status = getDeliveryStatus(client)}
+            {@const balance = getBalanceBadge(client)}
+            {@const tarifa = obtenerPrecioCliente(client)}
             {@const lastDelivery = getEffectiveLastDelivery(client)}
             {@const freq = getEffectiveFrequency(client)}
             {@const alreadyInRoute = pendingClientIds.has(client.id)}
@@ -438,7 +536,7 @@
                 </div>
                 <div class="text-right flex flex-col items-end gap-1.5 shrink-0">
                   <span class="text-xs bg-slate-950 px-2.5 py-1 rounded-md border border-slate-700 text-slate-300 font-semibold">
-                    {Number(client.defaultGarafones) || 2} Garrafón(es)
+                    {Number(client.defaultGarafones) || 2} Garrafón(es) · ${tarifa}
                   </span>
                   <div class="flex items-center gap-1.5">
                     {#if alreadyInRoute}
@@ -468,9 +566,14 @@
                 </div>
               </div>
 
-              <div class="flex items-center justify-between gap-2 text-xs px-3 py-2 rounded-lg border {status.class}">
+              <div class="flex flex-wrap items-center justify-between gap-2 text-xs px-3 py-2 rounded-lg border {status.class}">
                 <span>Estado de consumo:</span>
                 <strong class="font-bold text-right">{status.text}</strong>
+              </div>
+
+              <div class="flex items-center justify-between gap-2 text-xs px-3 py-1.5 rounded-lg border {balance.class}">
+                <span>Cuenta:</span>
+                <strong class="font-bold">{balance.text}</strong>
               </div>
 
               <div class="text-xs text-slate-300 space-y-1 bg-slate-950/60 p-2.5 rounded-lg border border-slate-800 break-words">
@@ -509,6 +612,77 @@
     {/if}
   </div>
 
+  <!-- Menú Desplegable: Deudores / Por Cobrar (plegado por defecto) -->
+  <div class="bg-rose-950/20 border border-rose-800/50 rounded-xl p-4 space-y-3">
+    <button
+      type="button"
+      onclick={() => (showDebtors = !showDebtors)}
+      class="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+    >
+      <div class="flex items-center gap-2 min-w-0">
+        <h3 class="font-bold text-rose-300 text-sm">
+          Por Cobrar / Deudores ({debtorClients.length})
+        </h3>
+      </div>
+
+      <span class="shrink-0 text-xs bg-slate-900 hover:bg-slate-950 text-rose-300 border border-rose-800/60 px-3 py-1.5 rounded-lg font-semibold">
+        {showDebtors ? '▲ Ocultar' : '▼ Mostrar'}
+      </span>
+    </button>
+
+    {#if showDebtors}
+      {#if loading}
+        <p class="text-xs text-slate-400 animate-pulse">Revisando saldos...</p>
+      {:else if debtorClients.length === 0}
+        <p class="text-xs text-slate-400">No hay clientes con saldo pendiente por cobrar.</p>
+      {:else}
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+          {#each debtorClients as client}
+            {@const info = describirSaldoCuenta(client.saldoCuenta)}
+            {@const isBusy = settlingClientId === client.id}
+            <div class="bg-slate-900/90 border border-rose-900/60 rounded-lg p-3 space-y-2 min-w-0">
+              <div class="flex items-center justify-between gap-2">
+                <h4 class="font-bold text-slate-100 text-sm truncate">{client.name}</h4>
+                <span class="shrink-0 text-xs text-rose-300 font-bold">Debe ${info.monto.toFixed(2)}</span>
+              </div>
+              <div class="flex items-center gap-2">
+                <input
+                  type="number"
+                  min="0.5"
+                  step="0.5"
+                  placeholder="Abono $"
+                  value={paymentInputs[client.id] ?? ''}
+                  oninput={(e) => {
+                    const target = e.currentTarget as HTMLInputElement;
+                    paymentInputs = { ...paymentInputs, [client.id]: target.value };
+                  }}
+                  disabled={isBusy}
+                  class="w-24 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onclick={() => registerAccountPayment(client, Number(paymentInputs[client.id]))}
+                  class="bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 text-xs font-bold px-3 py-1.5 rounded-lg cursor-pointer"
+                >
+                  Abonar
+                </button>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onclick={() => registerAccountPayment(client, info.monto)}
+                  class="ml-auto bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold px-3 py-1.5 rounded-lg cursor-pointer"
+                >
+                  Ya pagó
+                </button>
+              </div>
+            </div>
+          {/each}
+        </div>
+      {/if}
+    {/if}
+  </div>
+
   <!-- Sección de Alertas Inteligentes -->
   <div class="bg-cyan-950/30 border border-cyan-800/50 rounded-xl p-4 space-y-3">
     <div class="flex flex-wrap items-center justify-between gap-2">
@@ -529,14 +703,21 @@
         {#each suggestedClients as client}
           {@const lastDelivery = getEffectiveLastDelivery(client)}
           {@const status = getDeliveryStatus(client)}
+          {@const balance = getBalanceBadge(client)}
+          {@const tarifa = obtenerPrecioCliente(client)}
           {@const alreadyInRoute = pendingClientIds.has(client.id)}
           <div class="bg-slate-900/90 border border-cyan-900/60 rounded-lg p-3 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 shadow-sm min-w-0">
             <div class="min-w-0 space-y-1.5">
               <h4 class="font-bold text-slate-100 text-sm truncate">{client.name}</h4>
-              <p class="text-[11px] text-slate-400">Última entrega: {lastDelivery || 'Ninguna'} ({Number(client.defaultGarafones) || 2} garrafones)</p>
-              <span class="inline-block text-[11px] px-2.5 py-0.5 rounded-md border {status.class}">
-                {status.text}
-              </span>
+              <p class="text-[11px] text-slate-400">Última entrega: {lastDelivery || 'Ninguna'} ({Number(client.defaultGarafones) || 2} garrafones · ${tarifa})</p>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="inline-block text-[11px] px-2.5 py-0.5 rounded-md border {status.class}">
+                  {status.text}
+                </span>
+                <span class="inline-block text-[11px] px-2.5 py-0.5 rounded-md border {balance.class}">
+                  {balance.text}
+                </span>
+              </div>
             </div>
 
             <div class="w-full sm:w-auto flex items-center justify-end gap-2 shrink-0">
@@ -602,6 +783,8 @@
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
           {#each clients as client}
             {@const status = getDeliveryStatus(client)}
+            {@const balance = getBalanceBadge(client)}
+            {@const tarifa = obtenerPrecioCliente(client)}
             {@const lastDelivery = getEffectiveLastDelivery(client)}
             {@const freq = getEffectiveFrequency(client)}
             <div class="bg-slate-800/80 border border-slate-700/80 rounded-xl p-4 space-y-3 shadow-md hover:border-cyan-500/50 transition-all min-w-0">
@@ -612,7 +795,7 @@
                 </div>
                 <div class="text-right flex flex-col items-end gap-1 shrink-0">
                   <span class="text-xs bg-slate-900 px-2.5 py-1 rounded-md border border-slate-700 text-slate-300 font-semibold">
-                    {Number(client.defaultGarafones) || 2} Garrafón(es)
+                    {Number(client.defaultGarafones) || 2} Garrafón(es) · ${tarifa}
                   </span>
                 </div>
               </div>
@@ -621,6 +804,11 @@
               <div class="flex items-center justify-between gap-2 text-xs px-3 py-2 rounded-lg border {status.class}">
                 <span>Estado de consumo:</span>
                 <strong class="font-bold text-right">{status.text}</strong>
+              </div>
+
+              <div class="flex items-center justify-between gap-2 text-xs px-3 py-1.5 rounded-lg border {balance.class}">
+                <span>Cuenta:</span>
+                <strong class="font-bold">{balance.text}</strong>
               </div>
 
               <div class="text-xs text-slate-300 space-y-1 bg-slate-900/50 p-2.5 rounded-lg border border-slate-800 break-words">
@@ -709,6 +897,26 @@
             />
           </div>
 
+          {#if selectedOrderClient}
+            {@const tarifaPreview = obtenerPrecioCliente(selectedOrderClient)}
+            {@const totalPreview = (Number(customOrderGarafones) || 0) * tarifaPreview}
+            {@const balancePreview = getBalanceBadge(selectedOrderClient)}
+            <div class="bg-slate-950/70 border border-slate-800 rounded-lg p-3 text-xs space-y-1">
+              <div class="flex justify-between text-slate-300">
+                <span>Tarifa del cliente:</span>
+                <strong class="text-cyan-300">${tarifaPreview.toFixed(2)} / garrafón</strong>
+              </div>
+              <div class="flex justify-between text-slate-300">
+                <span>Total estimado:</span>
+                <strong class="text-emerald-300">${totalPreview.toFixed(2)}</strong>
+              </div>
+              <div class="flex justify-between text-slate-300">
+                <span>Saldo actual:</span>
+                <strong>{balancePreview.text}</strong>
+              </div>
+            </div>
+          {/if}
+
           <div class="flex justify-end gap-3 pt-4 border-t border-slate-800">
             <button
               type="button"
@@ -747,7 +955,7 @@
             <input type="text" bind:value={newClient.name} required disabled={savingClient} placeholder="Ej. Juan Pérez" class="w-full min-w-0 bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-slate-100 focus:border-cyan-400 focus:outline-none" />
           </div>
 
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 min-w-0">
             <div class="min-w-0">
               <label class="block text-xs text-slate-400 mb-1">Teléfono / WhatsApp</label>
               <input type="text" bind:value={newClient.phone} disabled={savingClient} placeholder="Ej. 5512345678" class="w-full min-w-0 bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-slate-100 focus:border-cyan-400 focus:outline-none" />
@@ -755,6 +963,19 @@
             <div class="min-w-0">
               <label class="block text-xs text-slate-400 mb-1">Garrafones Habituales</label>
               <input type="number" min="1" bind:value={newClient.defaultGarafones} disabled={savingClient} class="w-full min-w-0 bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-slate-100 focus:border-cyan-400 focus:outline-none" />
+            </div>
+            <div class="min-w-0">
+              <label class="block text-xs text-slate-400 mb-1">Precio Garrafón ($)</label>
+              <input type="number" min="1" step="0.5" bind:value={newClient.precioGarrafon} required disabled={savingClient} class="w-full min-w-0 bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-slate-100 focus:border-cyan-400 focus:outline-none" />
+              <div class="flex gap-1 mt-1">
+                {#each [20, 25, 30] as preset}
+                  <button
+                    type="button"
+                    onclick={() => (newClient.precioGarrafon = preset)}
+                    class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 cursor-pointer"
+                  >${preset}</button>
+                {/each}
+              </div>
             </div>
           </div>
 
