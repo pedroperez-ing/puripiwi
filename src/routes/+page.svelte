@@ -61,6 +61,12 @@
   let paymentInputs = $state<Record<string, string>>({});
   let settlingClientId = $state<string | null>(null);
 
+  // Montar deuda desde tarjeta del buscador
+  let showDebtModal = $state(false);
+  let debtTargetClient = $state<Client | null>(null);
+  let debtAmount = $state('');
+  let mountingDebt = $state(false);
+
   // Estados para levantar pedido desde Mostrador o Sugeridos
   let showNewOrderModal = $state(false);
   let selectedOrderClientId = $state('');
@@ -80,6 +86,18 @@
     frecuenciaDias: 4,
     lastDelivery: ''
   });
+
+  function roundMoney(value: number): number {
+    return Math.round((Number(value) || 0) * 100) / 100;
+  }
+
+  function getTodayDateKey(): string {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
 
   function normalizeText(text: string): string {
     return (text || '')
@@ -171,15 +189,15 @@
 
   async function registerAccountPayment(client: Client, amountToPay: number) {
     const info = describirSaldoCuenta(client.saldoCuenta);
-    if (info.estado !== 'debe' || settlingClientId) return;
+    if (info.estado !== 'debe' || settlingClientId || mountingDebt) return;
 
-    const monto = Math.round((Number(amountToPay) || 0) * 100) / 100;
+    const monto = roundMoney(amountToPay);
     if (!Number.isFinite(monto) || monto <= 0) {
       alert('Ingresa un monto mayor a $0.');
       return;
     }
 
-    const deudaActual = info.monto;
+    const deudaActual = roundMoney(info.monto);
     const msg = monto >= deudaActual
       ? `¿Marcar como pagado a ${client.name} ($${deudaActual.toFixed(2)})?`
       : `¿Abonar $${monto.toFixed(2)} a ${client.name}?`;
@@ -187,8 +205,9 @@
 
     settlingClientId = client.id;
     try {
-      const nextSaldo = Math.round(((Number(client.saldoCuenta) || 0) + monto) * 100) / 100;
-      const todayKey = new Date().toISOString().slice(0, 10);
+      const saldoActual = roundMoney(Number(client.saldoCuenta) || 0);
+      const nextSaldo = roundMoney(saldoActual + monto);
+      const todayKey = getTodayDateKey();
 
       await setDoc(
         doc(db, 'clients', client.id),
@@ -210,6 +229,53 @@
       alert(`No se pudo actualizar el saldo (${error?.code || error?.message || 'error'}).`);
     } finally {
       settlingClientId = null;
+    }
+  }
+
+  function openDebtModal(client: Client) {
+    if (mountingDebt || settlingClientId) return;
+    debtTargetClient = client;
+    debtAmount = '';
+    showDebtModal = true;
+  }
+
+  async function handleMountDebt(e: Event) {
+    e.preventDefault();
+    if (!debtTargetClient || mountingDebt) return;
+
+    const monto = roundMoney(Number(debtAmount));
+    if (!Number.isFinite(monto) || monto <= 0) {
+      alert('Ingresa un monto mayor a $0.');
+      return;
+    }
+
+    mountingDebt = true;
+    try {
+      const client = debtTargetClient;
+      const saldoActual = roundMoney(Number(client.saldoCuenta) || 0);
+      const nextSaldo = roundMoney(saldoActual - monto);
+      const todayKey = getTodayDateKey();
+
+      await setDoc(
+        doc(db, 'clients', client.id),
+        { saldoCuenta: nextSaldo, ultimaActualizacionSaldo: todayKey },
+        { merge: true }
+      );
+
+      clients = clients.map(c =>
+        c.id === client.id
+          ? { ...c, saldoCuenta: nextSaldo, ultimaActualizacionSaldo: todayKey }
+          : c
+      );
+
+      showDebtModal = false;
+      debtTargetClient = null;
+      debtAmount = '';
+    } catch (error: any) {
+      console.error('Error al montar deuda:', error);
+      alert(`No se pudo montar la deuda (${error?.code || error?.message || 'error'}).`);
+    } finally {
+      mountingDebt = false;
     }
   }
 
@@ -320,7 +386,7 @@
         mapLink: client.mapLink || '',
         garafones: Number(customOrderGarafones) || 1,
         clientPrecioGarrafon: precioUnitario,
-        clientSaldoCuenta: Number(client.saldoCuenta) || 0,
+        clientSaldoCuenta: roundMoney(Number(client.saldoCuenta) || 0),
         status: 'pendiente',
         createdAt: serverTimestamp()
       });
@@ -538,7 +604,15 @@
                   <span class="text-xs bg-slate-950 px-2.5 py-1 rounded-md border border-slate-700 text-slate-300 font-semibold">
                     {Number(client.defaultGarafones) || 2} Garrafón(es) · ${tarifa}
                   </span>
-                  <div class="flex items-center gap-1.5">
+                  <div class="flex items-center gap-1.5 flex-wrap justify-end">
+                    <button
+                      type="button"
+                      onclick={() => openDebtModal(client)}
+                      disabled={mountingDebt || settlingClientId === client.id}
+                      class="bg-rose-950/80 hover:bg-rose-900 disabled:opacity-50 text-rose-200 border border-rose-700/60 text-[11px] font-bold px-2.5 py-1 rounded-md transition-colors cursor-pointer"
+                    >
+                      💳 Deuda
+                    </button>
                     {#if alreadyInRoute}
                       <span class="text-[11px] bg-cyan-950/80 text-cyan-300 border border-cyan-700/60 px-2 py-1 rounded-md font-bold">
                         ✅ En ruta
@@ -639,7 +713,7 @@
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
           {#each debtorClients as client}
             {@const info = describirSaldoCuenta(client.saldoCuenta)}
-            {@const isBusy = settlingClientId === client.id}
+            {@const isBusy = settlingClientId === client.id || mountingDebt}
             <div class="bg-slate-900/90 border border-rose-900/60 rounded-lg p-3 space-y-2 min-w-0">
               <div class="flex items-center justify-between gap-2">
                 <h4 class="font-bold text-slate-100 text-sm truncate">{client.name}</h4>
@@ -847,6 +921,59 @@
       {/if}
     {/if}
   </div>
+
+  <!-- Modal para Montar Deuda -->
+  {#if showDebtModal && debtTargetClient}
+    {@const currentBalanceInfo = describirSaldoCuenta(debtTargetClient.saldoCuenta)}
+    <div class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm flex justify-center items-center p-4 z-50">
+      <div class="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-sm p-5 space-y-4 shadow-2xl">
+        <div class="flex justify-between items-center border-b border-slate-800 pb-3">
+          <h3 class="text-base font-bold text-rose-300">💳 Montar Deuda</h3>
+          <button
+            type="button"
+            disabled={mountingDebt}
+            onclick={() => (showDebtModal = false)}
+            class="text-slate-400 hover:text-white disabled:opacity-50 font-bold text-lg cursor-pointer"
+          >✕</button>
+        </div>
+
+        <form onsubmit={handleMountDebt} class="space-y-4 text-sm">
+          <div class="space-y-1 text-xs text-slate-300">
+            <p>Cliente: <strong class="text-slate-100">{debtTargetClient.name}</strong></p>
+            <p>Cuenta actual: <strong class="text-slate-100">{currentBalanceInfo.etiqueta}</strong></p>
+          </div>
+
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">Monto a cargar ($)</label>
+            <input
+              type="number"
+              min="0.5"
+              step="0.5"
+              bind:value={debtAmount}
+              required
+              disabled={mountingDebt}
+              placeholder="Ej. 50"
+              class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-slate-100 focus:border-rose-400 focus:outline-none"
+            />
+          </div>
+
+          <div class="flex justify-end gap-2 pt-3 border-t border-slate-800">
+            <button
+              type="button"
+              disabled={mountingDebt}
+              onclick={() => (showDebtModal = false)}
+              class="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-300 rounded-lg text-xs font-medium cursor-pointer"
+            >Cancelar</button>
+            <button
+              type="submit"
+              disabled={mountingDebt}
+              class="px-4 py-2 bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-bold rounded-lg cursor-pointer"
+            >{mountingDebt ? 'Guardando...' : 'Montar deuda'}</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  {/if}
 
   <!-- Modal para Levantar Pedido Rápido a Ruta -->
   {#if showNewOrderModal}
