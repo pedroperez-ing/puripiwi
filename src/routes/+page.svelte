@@ -188,8 +188,8 @@
   }
 
   async function registerAccountPayment(client: Client, amountToPay: number) {
-    const info = describirSaldoCuenta(client.saldoCuenta);
-    if (info.estado !== 'debe' || settlingClientId || mountingDebt) return;
+    const saldoActual = roundMoney(Number(client.saldoCuenta) || 0);
+    if (saldoActual <= 0 || settlingClientId || mountingDebt) return;
 
     const monto = roundMoney(amountToPay);
     if (!Number.isFinite(monto) || monto <= 0) {
@@ -197,7 +197,7 @@
       return;
     }
 
-    const deudaActual = roundMoney(info.monto);
+    const deudaActual = saldoActual;
     const msg = monto >= deudaActual
       ? `¿Marcar como pagado a ${client.name} ($${deudaActual.toFixed(2)})?`
       : `¿Abonar $${monto.toFixed(2)} a ${client.name}?`;
@@ -205,8 +205,7 @@
 
     settlingClientId = client.id;
     try {
-      const saldoActual = roundMoney(Number(client.saldoCuenta) || 0);
-      const nextSaldo = roundMoney(saldoActual + monto);
+      const nextSaldo = roundMoney(saldoActual - monto);
       const todayKey = getTodayDateKey();
 
       await setDoc(
@@ -253,7 +252,7 @@
     try {
       const client = debtTargetClient;
       const saldoActual = roundMoney(Number(client.saldoCuenta) || 0);
-      const nextSaldo = roundMoney(saldoActual - monto);
+      const nextSaldo = roundMoney(saldoActual + monto);
       const todayKey = getTodayDateKey();
 
       await setDoc(
@@ -480,8 +479,8 @@
 
   let debtorClients = $derived(
     clients
-      .filter(c => describirSaldoCuenta(c.saldoCuenta).estado === 'debe')
-      .sort((a, b) => (Number(a.saldoCuenta) || 0) - (Number(b.saldoCuenta) || 0))
+      .filter(c => (Number(c.saldoCuenta) || 0) > 0)
+      .sort((a, b) => (Number(b.saldoCuenta) || 0) - (Number(a.saldoCuenta) || 0))
   );
 
   let suggestedClients = $derived(
@@ -712,12 +711,12 @@
       {:else}
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
           {#each debtorClients as client}
-            {@const info = describirSaldoCuenta(client.saldoCuenta)}
+            {@const deudaActual = roundMoney(Number(client.saldoCuenta) || 0)}
             {@const isBusy = settlingClientId === client.id || mountingDebt}
             <div class="bg-slate-900/90 border border-rose-900/60 rounded-lg p-3 space-y-2 min-w-0">
               <div class="flex items-center justify-between gap-2">
                 <h4 class="font-bold text-slate-100 text-sm truncate">{client.name}</h4>
-                <span class="shrink-0 text-xs text-rose-300 font-bold">Debe ${info.monto.toFixed(2)}</span>
+                <span class="shrink-0 text-xs text-rose-300 font-bold">Debe ${deudaActual.toFixed(2)}</span>
               </div>
               <div class="flex items-center gap-2">
                 <input
@@ -744,7 +743,7 @@
                 <button
                   type="button"
                   disabled={isBusy}
-                  onclick={() => registerAccountPayment(client, info.monto)}
+                  onclick={() => registerAccountPayment(client, deudaActual)}
                   class="ml-auto bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold px-3 py-1.5 rounded-lg cursor-pointer"
                 >
                   Ya pagó
