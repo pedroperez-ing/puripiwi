@@ -43,6 +43,8 @@
     garafones: number;
     clientPrecioGarrafon?: number;
     clientSaldoCuenta?: number;
+    scheduledFor?: string; // formato 'YYYY-MM-DD'
+    isFutureOrder?: boolean;
     status: 'pendiente' | 'entregado';
     createdAt: any;
   }
@@ -76,6 +78,7 @@
   let showNewOrderModal = $state(false);
   let selectedOrderClientId = $state('');
   let customOrderGarafones = $state(2);
+  let orderScheduledDate = $state('');
   let creatingOrder = $state(false);
 
   let newClient = $state({
@@ -96,12 +99,22 @@
     return Math.round((Number(value) || 0) * 100) / 100;
   }
 
-  function getTodayDateKey(): string {
-    const now = new Date();
-    const y = now.getFullYear();
-    const m = String(now.getMonth() + 1).padStart(2, '0');
-    const d = String(now.getDate()).padStart(2, '0');
+  function formatDateKey(date: Date): string {
+    const y = date.getFullYear();
+    const m = String(date.getMonth() + 1).padStart(2, '0');
+    const d = String(date.getDate()).padStart(2, '0');
     return `${y}-${m}-${d}`;
+  }
+
+  function getTodayDateKey(): string {
+    return formatDateKey(new Date());
+  }
+
+  function addDaysToDateKey(baseKey: string, daysToAdd: number): string {
+    const base = new Date(`${baseKey || getTodayDateKey()}T00:00:00`);
+    if (Number.isNaN(base.getTime())) return getTodayDateKey();
+    base.setDate(base.getDate() + daysToAdd);
+    return formatDateKey(base);
   }
 
   function normalizeText(text: string): string {
@@ -386,6 +399,7 @@
 
   function openQuickOrderModal(client?: Client) {
     if (creatingOrder) return;
+    orderScheduledDate = getTodayDateKey();
     if (client) {
       selectedOrderClientId = client.id;
       customOrderGarafones = Number(client.defaultGarafones) || 2;
@@ -411,19 +425,28 @@
 
     creatingOrder = true;
     try {
+      const todayKey = getTodayDateKey();
+      const scheduledFor = /^\d{4}-\d{2}-\d{2}$/.test(orderScheduledDate)
+        ? orderScheduledDate
+        : todayKey;
+      const isFutureOrder = scheduledFor > todayKey;
+
       const orderRef = doc(db, 'orders', client.id);
       const existingSnap = await getDoc(orderRef);
 
       if (existingSnap.exists() && existingSnap.data()?.status === 'pendiente') {
-        const prevQty = Number(existingSnap.data()?.garafones) || 0;
+        const prevData = existingSnap.data();
+        const prevQty = Number(prevData?.garafones) || 0;
+        const prevDate = prevData?.scheduledFor || todayKey;
         const newQty = Number(customOrderGarafones) || 1;
         const ok = confirm(
-          `⚠️ ${client.name} ya tiene un pedido pendiente en la ruta por ${prevQty} garrafón(es) (lo acaba de registrar alguien del equipo).\n\nPresiona "Aceptar" para actualizarlo a ${newQty} garrafón(es) o "Cancelar" para dejar el que ya estaba.`
+          `⚠️ ${client.name} ya tiene un pedido pendiente en la ruta por ${prevQty} garrafón(es) (programado: ${prevDate}).\n\nPresiona "Aceptar" para actualizarlo a ${newQty} garrafón(es) para ${scheduledFor} o "Cancelar" para dejar el que ya estaba.`
         );
         if (!ok) {
           showNewOrderModal = false;
           selectedOrderClientId = '';
           customOrderGarafones = 2;
+          orderScheduledDate = todayKey;
           await fetchData();
           return;
         }
@@ -440,6 +463,8 @@
         garafones: Number(customOrderGarafones) || 1,
         clientPrecioGarrafon: precioUnitario,
         clientSaldoCuenta: roundMoney(Number(client.saldoCuenta) || 0),
+        scheduledFor,
+        isFutureOrder,
         status: 'pendiente',
         createdAt: serverTimestamp()
       });
@@ -447,6 +472,7 @@
       showNewOrderModal = false;
       selectedOrderClientId = '';
       customOrderGarafones = 2;
+      orderScheduledDate = todayKey;
       await fetchData();
     } catch (error: any) {
       console.error('Error al crear pedido:', error);
@@ -1105,6 +1131,7 @@
 
   <!-- Modal para Levantar Pedido Rápido a Ruta -->
   {#if showNewOrderModal}
+    {@const todayKey = getTodayDateKey()}
     <div class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm flex justify-center items-center p-4 z-50">
       <div class="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-2xl">
         <div class="flex justify-between items-center border-b border-slate-800 pb-3">
@@ -1140,17 +1167,57 @@
             </select>
           </div>
 
-          <div>
-            <label class="block text-xs text-slate-400 mb-1">Cantidad de Garrafones para este Pedido</label>
-            <input
-              type="number"
-              min="1"
-              bind:value={customOrderGarafones}
-              required
-              disabled={creatingOrder || availableClientsForOrder.length === 0}
-              class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-slate-100 focus:border-cyan-400 focus:outline-none"
-            />
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs text-slate-400 mb-1">Cantidad de Garrafones</label>
+              <input
+                type="number"
+                min="1"
+                bind:value={customOrderGarafones}
+                required
+                disabled={creatingOrder || availableClientsForOrder.length === 0}
+                class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-slate-100 focus:border-cyan-400 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label class="block text-xs text-slate-400 mb-1">Fecha Programada</label>
+              <input
+                type="date"
+                bind:value={orderScheduledDate}
+                required
+                disabled={creatingOrder || availableClientsForOrder.length === 0}
+                class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-slate-100 focus:border-cyan-400 focus:outline-none"
+              />
+            </div>
           </div>
+
+          <div class="flex flex-wrap gap-1.5">
+            {#each [
+              { label: 'Hoy', offset: 0 },
+              { label: 'Mañana', offset: 1 },
+              { label: '+3 días', offset: 3 },
+              { label: '+7 días', offset: 7 }
+            ] as preset}
+              {@const presetDate = addDaysToDateKey(todayKey, preset.offset)}
+              <button
+                type="button"
+                disabled={creatingOrder}
+                onclick={() => (orderScheduledDate = presetDate)}
+                class="text-[11px] px-2.5 py-1 rounded-md border transition-colors cursor-pointer {orderScheduledDate === presetDate
+                  ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/60 font-bold'
+                  : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'}"
+              >
+                {preset.label}
+              </button>
+            {/each}
+          </div>
+
+          {#if orderScheduledDate && orderScheduledDate > todayKey}
+            <p class="text-xs text-amber-300 bg-amber-950/40 border border-amber-800/60 rounded-lg px-3 py-2">
+              📅 Quedará marcado como <strong>programado para {orderScheduledDate}</strong> (no estorbará la ruta de hoy).
+            </p>
+          {/if}
 
           {#if selectedOrderClient}
             {@const tarifaPreview = obtenerPrecioCliente(selectedOrderClient)}

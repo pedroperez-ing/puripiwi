@@ -57,6 +57,8 @@
     garafones: number;
     clientPrecioGarrafon?: number;
     clientSaldoCuenta?: number;
+    scheduledFor?: string; // 'YYYY-MM-DD'
+    isFutureOrder?: boolean;
     status: 'pendiente' | 'entregado';
     createdAt: any;
   }
@@ -70,6 +72,7 @@
   let showNewOrderModal = $state(false);
   let selectedClientId = $state('');
   let customGarafones = $state(2);
+  let orderScheduledDate = $state('');
 
   // Estados para el Modal de "Doble Check" de Entrega, Envases y Cobro
   let showDeliverModal = $state(false);
@@ -104,6 +107,57 @@
     } finally {
       loading = false;
     }
+  }
+
+  function formatDateKey(date: Date): string {
+    const y = date.getFullYear();
+    const m = String(date.getMonth() + 1).padStart(2, '0');
+    const d = String(date.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+
+  function getTodayDateKey(): string {
+    return formatDateKey(new Date());
+  }
+
+  function addDaysToDateKey(baseKey: string, daysToAdd: number): string {
+    const base = new Date(`${baseKey || getTodayDateKey()}T00:00:00`);
+    if (Number.isNaN(base.getTime())) return getTodayDateKey();
+    base.setDate(base.getDate() + daysToAdd);
+    return formatDateKey(base);
+  }
+
+  function getOrderScheduledKey(order: Order): string {
+    if (order.scheduledFor && /^\d{4}-\d{2}-\d{2}$/.test(order.scheduledFor)) {
+      return order.scheduledFor;
+    }
+    return getTodayDateKey();
+  }
+
+  function isFutureScheduledOrder(order: Order, todayKey = getTodayDateKey()): boolean {
+    return getOrderScheduledKey(order) > todayKey;
+  }
+
+  function formatScheduledLabel(dateKey: string, todayKey = getTodayDateKey()): string {
+    if (dateKey === todayKey) return 'Hoy';
+    const tomorrowKey = addDaysToDateKey(todayKey, 1);
+    if (dateKey === tomorrowKey) return 'Mañana';
+
+    const parsed = new Date(`${dateKey}T00:00:00`);
+    if (Number.isNaN(parsed.getTime())) return dateKey;
+
+    const todayDate = new Date(`${todayKey}T00:00:00`);
+    const diffDays = Math.round((parsed.getTime() - todayDate.getTime()) / (1000 * 60 * 60 * 24));
+    const formatted = parsed.toLocaleDateString('es-MX', {
+      weekday: 'short',
+      day: 'numeric',
+      month: 'short'
+    });
+
+    if (diffDays > 1) {
+      return `${formatted} (en ${diffDays} días)`;
+    }
+    return formatted;
   }
 
   function getWeekMondayKey(date: Date): string {
@@ -343,6 +397,14 @@
     ]);
   }
 
+  function openNewOrderModal() {
+    if (delivering || creatingOrder) return;
+    selectedClientId = '';
+    customGarafones = 2;
+    orderScheduledDate = getTodayDateKey();
+    showNewOrderModal = true;
+  }
+
   function handleSelectClientChange() {
     const client = clients.find(c => c.id === selectedClientId);
     if (!client) return;
@@ -358,19 +420,28 @@
 
     creatingOrder = true;
     try {
+      const todayKey = getTodayDateKey();
+      const scheduledFor = /^\d{4}-\d{2}-\d{2}$/.test(orderScheduledDate)
+        ? orderScheduledDate
+        : todayKey;
+      const isFutureOrder = scheduledFor > todayKey;
+
       const orderRef = doc(db, 'orders', client.id);
       const existingSnap = await getDoc(orderRef);
 
       if (existingSnap.exists() && existingSnap.data()?.status === 'pendiente') {
-        const prevQty = Number(existingSnap.data()?.garafones) || 0;
+        const prevData = existingSnap.data();
+        const prevQty = Number(prevData?.garafones) || 0;
+        const prevDate = prevData?.scheduledFor || todayKey;
         const newQty = Number(customGarafones) || 1;
         const ok = confirm(
-          `⚠️ ${client.name} ya tiene un pedido pendiente en la ruta por ${prevQty} garrafón(es) (lo acaba de registrar alguien del equipo).\n\nPresiona "Aceptar" para actualizarlo a ${newQty} garrafón(es) o "Cancelar" para dejar el que ya estaba.`
+          `⚠️ ${client.name} ya tiene un pedido pendiente en la ruta por ${prevQty} garrafón(es) (programado: ${prevDate}).\n\nPresiona "Aceptar" para actualizarlo a ${newQty} garrafón(es) para ${scheduledFor} o "Cancelar" para dejar el que ya estaba.`
         );
         if (!ok) {
           showNewOrderModal = false;
           selectedClientId = '';
           customGarafones = 2;
+          orderScheduledDate = todayKey;
           await fetchData();
           return;
         }
@@ -387,6 +458,8 @@
         garafones: Number(customGarafones) || 1,
         clientPrecioGarrafon: precioUnitario,
         clientSaldoCuenta: Number(client.saldoCuenta) || 0,
+        scheduledFor,
+        isFutureOrder,
         status: 'pendiente',
         createdAt: serverTimestamp()
       });
@@ -394,6 +467,7 @@
       showNewOrderModal = false;
       selectedClientId = '';
       customGarafones = 2;
+      orderScheduledDate = todayKey;
       await fetchData();
     } catch (error: any) {
       console.error('Error al crear pedido:', error);
@@ -498,7 +572,7 @@
   }
 
   function openOptimalRoute() {
-    const routeStops = orderedPendingOrders
+    const routeStops = orderedTodayOrders
       .map(o => ({ order: o, coords: getClientCoords(o) }))
       .filter((item): item is { order: Order; coords: { lat: number; lng: number } } => item.coords !== null)
       .slice(0, 9);
@@ -644,17 +718,28 @@
     }
   }
 
+  let todayKey = $derived(getTodayDateKey());
   let pendingOrders = $derived(orders.filter(o => o.status === 'pendiente'));
   let availableClientsForOrder = $derived(
     clients.filter(c => !pendingOrders.some(o => o.clientId === c.id))
   );
-  let orderedPendingOrders = $derived(getOptimalRouteOrders(pendingOrders));
+
+  let todayPendingOrders = $derived(
+    pendingOrders.filter(o => !isFutureScheduledOrder(o, todayKey))
+  );
+  let futurePendingOrders = $derived(
+    pendingOrders
+      .filter(o => isFutureScheduledOrder(o, todayKey))
+      .sort((a, b) => getOrderScheduledKey(a).localeCompare(getOrderScheduledKey(b)))
+  );
+
+  let orderedTodayOrders = $derived(getOptimalRouteOrders(todayPendingOrders));
   let stopsWithCoordsCount = $derived(
-    orderedPendingOrders.filter(o => getClientCoords(o) !== null).length
+    orderedTodayOrders.filter(o => getClientCoords(o) !== null).length
   );
 
   let routeStats = $derived.by(() => {
-    const stops = orderedPendingOrders
+    const stops = orderedTodayOrders
       .map(o => ({ order: o, coords: getClientCoords(o) }))
       .filter(
         (item): item is { order: Order; coords: { lat: number; lng: number } } =>
@@ -681,7 +766,7 @@
     let bonitos = 0;
     let feos = 0;
 
-    for (const order of orderedPendingOrders) {
+    for (const order of orderedTodayOrders) {
       const qty = Number(order.garafones) || 0;
       const client = clients.find(c => c.id === order.clientId);
       const isFeo = (client?.rotos || 0) > 2;
@@ -703,10 +788,12 @@
   <div class="flex flex-col sm:flex-row justify-between items-center text-center sm:text-left gap-4 bg-slate-800/60 p-4 rounded-xl border border-slate-700">
     <div>
       <h2 class="text-xl font-bold text-cyan-300">🚚 Ruta de Entregas del Día</h2>
-      <p class="text-xs text-slate-400">Tus pendientes en la calle. Al confirmar la entrega, registra envases, cobro y saldo.</p>
+      <p class="text-xs text-slate-400">
+        {orderedTodayOrders.length} para hoy/vencidos · {futurePendingOrders.length} programado(s) para otro día.
+      </p>
     </div>
     <button 
-      onclick={() => showNewOrderModal = true}
+      onclick={openNewOrderModal}
       disabled={delivering || creatingOrder}
       class="w-full sm:w-auto bg-cyan-500 hover:bg-cyan-600 disabled:opacity-50 text-slate-950 font-bold px-4 py-2.5 rounded-lg text-sm transition-colors shadow-lg flex items-center justify-center gap-2 cursor-pointer"
     >
@@ -714,8 +801,8 @@
     </button>
   </div>
 
-  <!-- Barra Centrada Arriba de los Pedidos: Ruta Óptima, Resumen y Carga del Carro -->
-  {#if !loading && orderedPendingOrders.length > 0}
+  <!-- Barra Centrada Arriba de los Pedidos de Hoy: Ruta Óptima, Resumen y Carga del Carro -->
+  {#if !loading && orderedTodayOrders.length > 0}
     <div class="bg-slate-800/80 border border-emerald-500/30 rounded-xl p-4 flex flex-col items-center justify-center gap-3 shadow-lg text-center">
       {#if stopsWithCoordsCount > 0}
         <button
@@ -749,74 +836,166 @@
     </div>
   {/if}
 
-  <!-- Lista de Tareas de Reparto -->
+  <!-- Lista de Tareas de Reparto: Hoy / Vencidos -->
   {#if loading}
     <div class="text-center py-12 text-slate-400 animate-pulse">Cargando ruta de entrega...</div>
-  {:else if orderedPendingOrders.length === 0}
+  {:else if orderedTodayOrders.length === 0 && futurePendingOrders.length === 0}
     <div class="text-center py-16 bg-slate-800/30 rounded-2xl border border-slate-800 space-y-2">
       <div class="text-4xl">🎉</div>
       <p class="text-slate-200 font-bold text-base">¡No hay pedidos pendientes en la ruta!</p>
       <p class="text-xs text-slate-400">Todos los garrafones del día han sido entregados con éxito.</p>
     </div>
   {:else}
-    <div class="grid grid-cols-1 gap-4">
-      {#each orderedPendingOrders as order}
-        {@const phone = getOrderPhone(order)}
-        {@const unitPrice = getOrderUnitPrice(order)}
-        {@const estimatedTotal = (Number(order.garafones) || 0) * unitPrice}
-        {@const balanceInfo = describirSaldoCuenta(getOrderClientBalance(order))}
-        <div class="bg-slate-800/90 border-2 border-cyan-500/40 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 shadow-xl">
-          <div class="space-y-1.5 flex-grow">
-            <div class="flex flex-wrap items-center gap-2">
-              <h3 class="font-black text-lg text-slate-100">{order.clientName}</h3>
-              <span class="text-xs bg-cyan-950 px-3 py-1 rounded-full border border-cyan-700 text-cyan-300 font-bold">
-                💧 {order.garafones} Garrafón(es) · ${unitPrice} (${estimatedTotal.toFixed(0)})
-              </span>
-              <span class="text-xs px-2.5 py-1 rounded-full border font-bold {balanceInfo.estado === 'debe' ? 'bg-rose-950/70 text-rose-300 border-rose-800' : balanceInfo.estado === 'a_favor' ? 'bg-emerald-950/70 text-emerald-300 border-emerald-800' : 'bg-slate-900 text-slate-300 border-slate-700'}">
-                {balanceInfo.etiqueta}
-              </span>
-            </div>
-            
-            <p class="text-xs text-slate-300 flex items-center gap-1">
-              📍 <strong class="text-slate-400">Dirección:</strong> {order.address}
-            </p>
+    <div class="space-y-3">
+      <div class="flex items-center justify-between px-1">
+        <h3 class="text-sm font-bold text-cyan-300">
+          ⚡ Para entregar hoy / vencidos ({orderedTodayOrders.length})
+        </h3>
+      </div>
 
-            <div class="flex flex-wrap items-center gap-2 mt-1">
-              {#if phone}
-                <a 
-                  href="tel:{phone.replace(/\s+/g, '')}" 
-                  class="inline-flex items-center gap-1.5 text-xs bg-slate-900 hover:bg-slate-950 text-emerald-400 px-3 py-1.5 rounded-lg border border-slate-700 font-medium transition-colors"
-                >
-                  📞 Llamar: {phone}
-                </a>
-              {/if}
-
-              {#if order.mapLink}
-                <a 
-                  href={order.mapLink} 
-                  target="_blank" 
-                  rel="noopener noreferrer" 
-                  class="inline-flex items-center gap-1.5 text-xs bg-slate-900 hover:bg-slate-950 text-cyan-400 px-3 py-1.5 rounded-lg border border-slate-700 font-medium transition-colors"
-                >
-                  🗺️ Abrir ruta exacta en Google Maps
-                </a>
-              {/if}
-            </div>
-          </div>
-
-          <!-- Botón de acción principal con Doble Check -->
-          <div class="w-full sm:w-auto flex flex-col gap-2">
-            <button 
-              onclick={() => openDeliverModal(order)}
-              disabled={delivering || creatingOrder}
-              class="w-full sm:w-auto bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-black px-6 py-3 rounded-xl transition-all shadow-lg text-sm flex items-center justify-center gap-2 cursor-pointer active:scale-95"
-            >
-              ✅ Ya Entregué
-            </button>
-          </div>
+      {#if orderedTodayOrders.length === 0}
+        <div class="text-center py-8 bg-slate-800/30 rounded-xl border border-slate-800 text-xs text-slate-400">
+          No hay entregas urgentes para hoy. Revisa los pedidos programados abajo.
         </div>
-      {/each}
+      {:else}
+        <div class="grid grid-cols-1 gap-4">
+          {#each orderedTodayOrders as order}
+            {@const phone = getOrderPhone(order)}
+            {@const unitPrice = getOrderUnitPrice(order)}
+            {@const estimatedTotal = (Number(order.garafones) || 0) * unitPrice}
+            {@const balanceInfo = describirSaldoCuenta(getOrderClientBalance(order))}
+            {@const schedKey = getOrderScheduledKey(order)}
+            <div class="bg-slate-800/90 border-2 border-cyan-500/40 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 shadow-xl">
+              <div class="space-y-1.5 flex-grow">
+                <div class="flex flex-wrap items-center gap-2">
+                  <h3 class="font-black text-lg text-slate-100">{order.clientName}</h3>
+                  <span class="text-xs bg-cyan-950 px-3 py-1 rounded-full border border-cyan-700 text-cyan-300 font-bold">
+                    💧 {order.garafones} Garrafón(es) · ${unitPrice} (${estimatedTotal.toFixed(0)})
+                  </span>
+                  <span class="text-xs px-2.5 py-1 rounded-full border font-bold {balanceInfo.estado === 'debe' ? 'bg-rose-950/70 text-rose-300 border-rose-800' : balanceInfo.estado === 'a_favor' ? 'bg-emerald-950/70 text-emerald-300 border-emerald-800' : 'bg-slate-900 text-slate-300 border-slate-700'}">
+                    {balanceInfo.etiqueta}
+                  </span>
+                  {#if schedKey < todayKey}
+                    <span class="text-[11px] bg-rose-950/80 text-rose-300 border border-rose-700/70 px-2.5 py-0.5 rounded-full font-bold">
+                      🚨 Atrasado ({schedKey})
+                    </span>
+                  {/if}
+                </div>
+                
+                <p class="text-xs text-slate-300 flex items-center gap-1">
+                  📍 <strong class="text-slate-400">Dirección:</strong> {order.address}
+                </p>
+
+                <div class="flex flex-wrap items-center gap-2 mt-1">
+                  {#if phone}
+                    <a 
+                      href="tel:{phone.replace(/\s+/g, '')}" 
+                      class="inline-flex items-center gap-1.5 text-xs bg-slate-900 hover:bg-slate-950 text-emerald-400 px-3 py-1.5 rounded-lg border border-slate-700 font-medium transition-colors"
+                    >
+                      📞 Llamar: {phone}
+                    </a>
+                  {/if}
+
+                  {#if order.mapLink}
+                    <a 
+                      href={order.mapLink} 
+                      target="_blank" 
+                      rel="noopener noreferrer" 
+                      class="inline-flex items-center gap-1.5 text-xs bg-slate-900 hover:bg-slate-950 text-cyan-400 px-3 py-1.5 rounded-lg border border-slate-700 font-medium transition-colors"
+                    >
+                      🗺️ Abrir ruta exacta en Google Maps
+                    </a>
+                  {/if}
+                </div>
+              </div>
+
+              <div class="w-full sm:w-auto flex flex-col gap-2">
+                <button 
+                  onclick={() => openDeliverModal(order)}
+                  disabled={delivering || creatingOrder}
+                  class="w-full sm:w-auto bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-black px-6 py-3 rounded-xl transition-all shadow-lg text-sm flex items-center justify-center gap-2 cursor-pointer active:scale-95"
+                >
+                  ✅ Ya Entregué
+                </button>
+              </div>
+            </div>
+          {/each}
+        </div>
+      {/if}
     </div>
+
+    <!-- Sección Inferior: Pedidos Programados para Otro Día -->
+    {#if futurePendingOrders.length > 0}
+      <div class="space-y-3 pt-2 border-t border-slate-800">
+        <div class="flex items-center justify-between px-1">
+          <h3 class="text-sm font-bold text-amber-300">
+            📅 Programados para otro día ({futurePendingOrders.length})
+          </h3>
+          <span class="text-[11px] text-amber-400/80">No entran en la carga de hoy</span>
+        </div>
+
+        <div class="grid grid-cols-1 gap-3">
+          {#each futurePendingOrders as order}
+            {@const phone = getOrderPhone(order)}
+            {@const unitPrice = getOrderUnitPrice(order)}
+            {@const estimatedTotal = (Number(order.garafones) || 0) * unitPrice}
+            {@const balanceInfo = describirSaldoCuenta(getOrderClientBalance(order))}
+            {@const schedKey = getOrderScheduledKey(order)}
+            <div class="bg-amber-950/20 border-2 border-amber-500/40 rounded-xl p-4 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 shadow-md">
+              <div class="space-y-1.5 flex-grow">
+                <div class="flex flex-wrap items-center gap-2">
+                  <h3 class="font-bold text-base text-slate-100">{order.clientName}</h3>
+                  <span class="text-xs bg-amber-950/90 px-3 py-1 rounded-full border border-amber-500/60 text-amber-200 font-black">
+                    📅 {formatScheduledLabel(schedKey, todayKey)} · {schedKey}
+                  </span>
+                  <span class="text-xs bg-slate-900/90 px-2.5 py-1 rounded-full border border-slate-700 text-slate-200 font-semibold">
+                    💧 {order.garafones} Garrafón(es) · ${estimatedTotal.toFixed(0)}
+                  </span>
+                  <span class="text-xs px-2.5 py-1 rounded-full border font-bold {balanceInfo.estado === 'debe' ? 'bg-rose-950/70 text-rose-300 border-rose-800' : balanceInfo.estado === 'a_favor' ? 'bg-emerald-950/70 text-emerald-300 border-emerald-800' : 'bg-slate-900 text-slate-300 border-slate-700'}">
+                    {balanceInfo.etiqueta}
+                  </span>
+                </div>
+
+                <p class="text-xs text-slate-300 flex items-center gap-1">
+                  📍 <strong class="text-slate-400">Dirección:</strong> {order.address}
+                </p>
+
+                <div class="flex flex-wrap items-center gap-2 mt-1">
+                  {#if phone}
+                    <a 
+                      href="tel:{phone.replace(/\s+/g, '')}" 
+                      class="inline-flex items-center gap-1.5 text-xs bg-slate-900 hover:bg-slate-950 text-emerald-400 px-3 py-1.5 rounded-lg border border-slate-700 font-medium transition-colors"
+                    >
+                      📞 Llamar: {phone}
+                    </a>
+                  {/if}
+                  {#if order.mapLink}
+                    <a 
+                      href={order.mapLink} 
+                      target="_blank" 
+                      rel="noopener noreferrer" 
+                      class="inline-flex items-center gap-1.5 text-xs bg-slate-900 hover:bg-slate-950 text-amber-300 px-3 py-1.5 rounded-lg border border-slate-700 font-medium transition-colors"
+                    >
+                      🗺️ Ver ubicación
+                    </a>
+                  {/if}
+                </div>
+              </div>
+
+              <div class="w-full sm:w-auto flex flex-col gap-2">
+                <button 
+                  onclick={() => openDeliverModal(order)}
+                  disabled={delivering || creatingOrder}
+                  class="w-full sm:w-auto bg-amber-600/90 hover:bg-amber-500 disabled:opacity-50 text-slate-950 font-bold px-5 py-2.5 rounded-xl transition-all shadow text-xs flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  ✅ Entregar Anticipado
+                </button>
+              </div>
+            </div>
+          {/each}
+        </div>
+      </div>
+    {/if}
   {/if}
 
   <!-- Modal de Doble Check: Buenos, Rotos y Cobro/Saldo -->
@@ -976,7 +1155,7 @@
     <div class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm flex justify-center items-center p-4 z-50">
       <div class="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-2xl">
         <div class="flex justify-between items-center border-b border-slate-800 pb-3">
-          <h3 class="text-lg font-bold text-cyan-300">Registrar Pedido para Hoy</h3>
+          <h3 class="text-lg font-bold text-cyan-300">Registrar Pedido en Ruta</h3>
           <button
             type="button"
             disabled={creatingOrder}
@@ -1008,17 +1187,57 @@
             </select>
           </div>
 
-          <div>
-            <label class="block text-xs text-slate-400 mb-1">Cantidad de Garrafones para este Pedido</label>
-            <input
-              type="number"
-              min="1"
-              bind:value={customGarafones}
-              required
-              disabled={creatingOrder || availableClientsForOrder.length === 0}
-              class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-slate-100 focus:border-cyan-400 focus:outline-none"
-            />
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs text-slate-400 mb-1">Cantidad de Garrafones</label>
+              <input
+                type="number"
+                min="1"
+                bind:value={customGarafones}
+                required
+                disabled={creatingOrder || availableClientsForOrder.length === 0}
+                class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-slate-100 focus:border-cyan-400 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label class="block text-xs text-slate-400 mb-1">Fecha Programada</label>
+              <input
+                type="date"
+                bind:value={orderScheduledDate}
+                required
+                disabled={creatingOrder || availableClientsForOrder.length === 0}
+                class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-slate-100 focus:border-cyan-400 focus:outline-none"
+              />
+            </div>
           </div>
+
+          <div class="flex flex-wrap gap-1.5">
+            {#each [
+              { label: 'Hoy', offset: 0 },
+              { label: 'Mañana', offset: 1 },
+              { label: '+3 días', offset: 3 },
+              { label: '+7 días', offset: 7 }
+            ] as preset}
+              {@const presetDate = addDaysToDateKey(todayKey, preset.offset)}
+              <button
+                type="button"
+                disabled={creatingOrder}
+                onclick={() => (orderScheduledDate = presetDate)}
+                class="text-[11px] px-2.5 py-1 rounded-md border transition-colors cursor-pointer {orderScheduledDate === presetDate
+                  ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/60 font-bold'
+                  : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'}"
+              >
+                {preset.label}
+              </button>
+            {/each}
+          </div>
+
+          {#if orderScheduledDate && orderScheduledDate > todayKey}
+            <p class="text-xs text-amber-300 bg-amber-950/40 border border-amber-800/60 rounded-lg px-3 py-2">
+              📅 Quedará marcado como <strong>programado para {orderScheduledDate}</strong> (abajo en Ruta, sin afectar la carga de hoy).
+            </p>
+          {/if}
 
           <div class="flex justify-end gap-3 pt-4 border-t border-slate-800">
             <button
