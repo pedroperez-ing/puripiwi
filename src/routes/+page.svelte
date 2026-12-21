@@ -30,6 +30,7 @@
     saldoCuenta?: number;
     entregasConSaldo?: number;
     ultimaActualizacionSaldo?: string;
+    ultimaActualizacionEnvases?: string;
   }
 
   interface Order {
@@ -60,6 +61,10 @@
   // Abonos / liquidaciones rápidos en Deudores
   let paymentInputs = $state<Record<string, string>>({});
   let settlingClientId = $state<string | null>(null);
+
+  // Devoluciones rápidas de envases en Deudores
+  let returnInputs = $state<Record<string, string>>({});
+  let returningClientId = $state<string | null>(null);
 
   // Montar deuda desde tarjeta del buscador
   let showDebtModal = $state(false);
@@ -189,7 +194,7 @@
 
   async function registerAccountPayment(client: Client, amountToPay: number) {
     const saldoActual = roundMoney(Number(client.saldoCuenta) || 0);
-    if (saldoActual <= 0 || settlingClientId || mountingDebt) return;
+    if (saldoActual <= 0 || settlingClientId || returningClientId || mountingDebt) return;
 
     const monto = roundMoney(amountToPay);
     if (!Number.isFinite(monto) || monto <= 0) {
@@ -231,8 +236,57 @@
     }
   }
 
+  async function registerContainerReturn(client: Client, amountToReturn: number) {
+    const prestadosActuales = Math.max(0, Math.floor(Number(client.prestados) || 0));
+    if (prestadosActuales <= 0 || returningClientId || settlingClientId || mountingDebt) return;
+
+    const cantidad = Math.floor(Number(amountToReturn) || 0);
+    if (!Number.isFinite(cantidad) || cantidad <= 0) {
+      alert('Ingresa una cantidad de envases mayor a 0.');
+      return;
+    }
+
+    if (cantidad > prestadosActuales) {
+      alert(`Solo tiene ${prestadosActuales} envase(s) prestado(s).`);
+      return;
+    }
+
+    const restantes = prestadosActuales - cantidad;
+    const msg = cantidad === prestadosActuales
+      ? `¿Registrar devolución de todos los envases (${prestadosActuales}) de ${client.name}?`
+      : `¿Registrar devolución de ${cantidad} envase(s) de ${client.name}? (Quedarán ${restantes})`;
+    if (!confirm(msg)) return;
+
+    returningClientId = client.id;
+    try {
+      const nextPrestados = Math.max(0, prestadosActuales - cantidad);
+      const todayKey = getTodayDateKey();
+
+      await setDoc(
+        doc(db, 'clients', client.id),
+        { prestados: nextPrestados, ultimaActualizacionEnvases: todayKey },
+        { merge: true }
+      );
+
+      clients = clients.map(c =>
+        c.id === client.id
+          ? { ...c, prestados: nextPrestados, ultimaActualizacionEnvases: todayKey }
+          : c
+      );
+
+      const nextInputs = { ...returnInputs };
+      delete nextInputs[client.id];
+      returnInputs = nextInputs;
+    } catch (error: any) {
+      console.error('Error al registrar devolución de envases:', error);
+      alert(`No se pudieron actualizar los envases (${error?.code || error?.message || 'error'}).`);
+    } finally {
+      returningClientId = null;
+    }
+  }
+
   function openDebtModal(client: Client) {
-    if (mountingDebt || settlingClientId) return;
+    if (mountingDebt || settlingClientId || returningClientId) return;
     debtTargetClient = client;
     debtAmount = '';
     showDebtModal = true;
@@ -479,8 +533,27 @@
 
   let debtorClients = $derived(
     clients
-      .filter(c => (Number(c.saldoCuenta) || 0) > 0)
-      .sort((a, b) => (Number(b.saldoCuenta) || 0) - (Number(a.saldoCuenta) || 0))
+      .filter(
+        c =>
+          (Number(c.saldoCuenta) || 0) > 0 ||
+          Math.max(0, Math.floor(Number(c.prestados) || 0)) > 0
+      )
+      .sort((a, b) => {
+        const deudaDiff = (Number(b.saldoCuenta) || 0) - (Number(a.saldoCuenta) || 0);
+        if (deudaDiff !== 0) return deudaDiff;
+        return (
+          Math.max(0, Math.floor(Number(b.prestados) || 0)) -
+          Math.max(0, Math.floor(Number(a.prestados) || 0))
+        );
+      })
+  );
+
+  let moneyDebtorCount = $derived(
+    clients.filter(c => (Number(c.saldoCuenta) || 0) > 0).length
+  );
+
+  let containerDebtorCount = $derived(
+    clients.filter(c => Math.max(0, Math.floor(Number(c.prestados) || 0)) > 0).length
   );
 
   let suggestedClients = $derived(
@@ -607,7 +680,7 @@
                     <button
                       type="button"
                       onclick={() => openDebtModal(client)}
-                      disabled={mountingDebt || settlingClientId === client.id}
+                      disabled={mountingDebt || settlingClientId === client.id || returningClientId === client.id}
                       class="bg-rose-950/80 hover:bg-rose-900 disabled:opacity-50 text-rose-200 border border-rose-700/60 text-[11px] font-bold px-2.5 py-1 rounded-md transition-colors cursor-pointer"
                     >
                       💳 Deuda
@@ -685,17 +758,20 @@
     {/if}
   </div>
 
-  <!-- Menú Desplegable: Deudores / Por Cobrar (plegado por defecto) -->
+  <!-- Menú Desplegable: Deudores / Por Cobrar (dinero y envases, plegado por defecto) -->
   <div class="bg-rose-950/20 border border-rose-800/50 rounded-xl p-4 space-y-3">
     <button
       type="button"
       onclick={() => (showDebtors = !showDebtors)}
       class="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
     >
-      <div class="flex items-center gap-2 min-w-0">
+      <div class="flex flex-wrap items-center gap-2 min-w-0">
         <h3 class="font-bold text-rose-300 text-sm">
           Por Cobrar / Deudores ({debtorClients.length})
         </h3>
+        <span class="text-[11px] text-slate-300 bg-slate-900/90 border border-slate-700 px-2 py-0.5 rounded-md">
+          💵 {moneyDebtorCount} · 🫙 {containerDebtorCount}
+        </span>
       </div>
 
       <span class="shrink-0 text-xs bg-slate-900 hover:bg-slate-950 text-rose-300 border border-rose-800/60 px-3 py-1.5 rounded-lg font-semibold">
@@ -705,50 +781,103 @@
 
     {#if showDebtors}
       {#if loading}
-        <p class="text-xs text-slate-400 animate-pulse">Revisando saldos...</p>
+        <p class="text-xs text-slate-400 animate-pulse">Revisando saldos y envases...</p>
       {:else if debtorClients.length === 0}
-        <p class="text-xs text-slate-400">No hay clientes con saldo pendiente por cobrar.</p>
+        <p class="text-xs text-slate-400">No hay clientes con saldo o envases pendientes por cobrar.</p>
       {:else}
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
           {#each debtorClients as client}
             {@const deudaActual = roundMoney(Number(client.saldoCuenta) || 0)}
-            {@const isBusy = settlingClientId === client.id || mountingDebt}
-            <div class="bg-slate-900/90 border border-rose-900/60 rounded-lg p-3 space-y-2 min-w-0">
+            {@const prestadosActuales = Math.max(0, Math.floor(Number(client.prestados) || 0))}
+            {@const isBusy = settlingClientId === client.id || returningClientId === client.id || mountingDebt}
+            <div class="bg-slate-900/90 border border-rose-900/60 rounded-lg p-3 space-y-2.5 min-w-0">
               <div class="flex items-center justify-between gap-2">
                 <h4 class="font-bold text-slate-100 text-sm truncate">{client.name}</h4>
-                <span class="shrink-0 text-xs text-rose-300 font-bold">Debe ${deudaActual.toFixed(2)}</span>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  {#if deudaActual > 0}
+                    <span class="text-xs text-rose-300 font-bold">Debe ${deudaActual.toFixed(2)}</span>
+                  {/if}
+                  {#if prestadosActuales > 0}
+                    <span class="text-[11px] text-cyan-300 font-bold bg-cyan-950/70 border border-cyan-800/60 px-2 py-0.5 rounded-md">
+                      {prestadosActuales} env.
+                    </span>
+                  {/if}
+                </div>
               </div>
-              <div class="flex items-center gap-2">
-                <input
-                  type="number"
-                  min="0.5"
-                  step="0.5"
-                  placeholder="Abono $"
-                  value={paymentInputs[client.id] ?? ''}
-                  oninput={(e) => {
-                    const target = e.currentTarget as HTMLInputElement;
-                    paymentInputs = { ...paymentInputs, [client.id]: target.value };
-                  }}
-                  disabled={isBusy}
-                  class="w-24 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
-                />
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onclick={() => registerAccountPayment(client, Number(paymentInputs[client.id]))}
-                  class="bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 text-xs font-bold px-3 py-1.5 rounded-lg cursor-pointer"
-                >
-                  Abonar
-                </button>
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onclick={() => registerAccountPayment(client, deudaActual)}
-                  class="ml-auto bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold px-3 py-1.5 rounded-lg cursor-pointer"
-                >
-                  Ya pagó
-                </button>
-              </div>
+
+              {#if deudaActual > 0}
+                <div class="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min="0.5"
+                    step="0.5"
+                    placeholder="Abono $"
+                    value={paymentInputs[client.id] ?? ''}
+                    oninput={(e) => {
+                      const target = e.currentTarget as HTMLInputElement;
+                      paymentInputs = { ...paymentInputs, [client.id]: target.value };
+                    }}
+                    disabled={isBusy}
+                    class="w-24 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onclick={() => registerAccountPayment(client, Number(paymentInputs[client.id]))}
+                    class="bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 text-xs font-bold px-3 py-1.5 rounded-lg cursor-pointer"
+                  >
+                    Abonar
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onclick={() => registerAccountPayment(client, deudaActual)}
+                    class="ml-auto bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold px-3 py-1.5 rounded-lg cursor-pointer"
+                  >
+                    Ya pagó
+                  </button>
+                </div>
+              {/if}
+
+              {#if prestadosActuales > 0}
+                <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-800">
+                  <span class="text-xs text-cyan-300 font-semibold shrink-0">
+                    🫙 Debe {prestadosActuales} envase(s)
+                  </span>
+                  <div class="flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      min="1"
+                      max={prestadosActuales}
+                      step="1"
+                      placeholder="Cant."
+                      value={returnInputs[client.id] ?? ''}
+                      oninput={(e) => {
+                        const target = e.currentTarget as HTMLInputElement;
+                        returnInputs = { ...returnInputs, [client.id]: target.value };
+                      }}
+                      disabled={isBusy}
+                      class="w-16 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onclick={() => registerContainerReturn(client, Number(returnInputs[client.id]))}
+                      class="bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 text-xs font-bold px-2.5 py-1 rounded-lg cursor-pointer"
+                    >
+                      Devolver
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onclick={() => registerContainerReturn(client, prestadosActuales)}
+                      class="bg-slate-700 hover:bg-slate-600 disabled:opacity-50 text-slate-100 text-xs font-bold px-2.5 py-1 rounded-lg cursor-pointer"
+                    >
+                      Todos
+                    </button>
+                  </div>
+                </div>
+              {/if}
             </div>
           {/each}
         </div>
