@@ -55,9 +55,10 @@
   let showModal = $state(false);
   let savingClient = $state(false);
 
-  // Buscador, deudores (plegado por defecto) y directorio general
+  // Buscador, deudores, sugeridos y directorio general (plegados por defecto)
   let searchQuery = $state('');
   let showDebtors = $state(false);
+  let showSuggested = $state(false);
   let showDirectory = $state(false);
 
   // Abonos / liquidaciones rápidos en Deudores
@@ -74,7 +75,7 @@
   let debtAmount = $state('');
   let mountingDebt = $state(false);
 
-  // Estados para levantar pedido desde Mostrador o Sugeridos
+  // Estados para levantar pedido desde Buscador o Sugeridos
   let showNewOrderModal = $state(false);
   let selectedOrderClientId = $state('');
   let customOrderGarafones = $state(2);
@@ -160,7 +161,6 @@
 
   function extractCoords(input: string): { lat: number; lng: number } | null {
     if (!input) return null;
-    // Busca patrones como @19.5081,-99.0142 o 19.5081, -99.0142 o !3d19.5081!4d-99.0142
     const d3d4Match = input.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/);
     if (d3d4Match) {
       return { lat: parseFloat(d3d4Match[1]), lng: parseFloat(d3d4Match[2]) };
@@ -500,7 +500,6 @@
     return freq - passedDays;
   }
 
-  // Calcular días transcurridos y estado de días restantes
   function getDeliveryStatus(client: Client) {
     const remainingDays = getRemainingDays(client);
     if (remainingDays === null) {
@@ -594,7 +593,6 @@
       })
   );
 
-  // Filtro exclusivo por nombre y dirección (ignora teléfono y otros campos)
   let normalizedQuery = $derived(normalizeText(searchQuery));
   let isSearching = $derived(normalizedQuery.length > 0);
 
@@ -613,33 +611,7 @@
 </script>
 
 <div class="space-y-6">
-  <!-- Cabecera del Módulo -->
-  <div class="flex flex-col sm:flex-row justify-between items-center text-center sm:text-left gap-4 bg-slate-800/60 p-4 rounded-xl border border-slate-700">
-    <div>
-      <h2 class="text-xl font-bold text-cyan-300">Control de Clientes & Mostrador</h2>
-      <p class="text-xs text-slate-400">Gestión de perfiles, tarifas libres, saldos y alertas de frecuencia.</p>
-    </div>
-    <div class="w-full sm:w-auto flex flex-col sm:flex-row gap-2">
-      <button
-        type="button"
-        onclick={() => openQuickOrderModal()}
-        disabled={savingClient || creatingOrder}
-        class="w-full sm:w-auto bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-bold px-4 py-2.5 rounded-lg text-sm transition-colors shadow-lg flex items-center justify-center gap-2 cursor-pointer"
-      >
-        🚚 Agregar Pedido
-      </button>
-      <button 
-        type="button"
-        onclick={() => showModal = true}
-        disabled={savingClient || creatingOrder}
-        class="w-full sm:w-auto bg-cyan-500 hover:bg-cyan-600 disabled:opacity-50 text-slate-950 font-bold px-4 py-2.5 rounded-lg text-sm transition-colors shadow-lg flex items-center justify-center gap-2 cursor-pointer"
-      >
-        ➕ Nuevo Cliente
-      </button>
-    </div>
-  </div>
-
-  <!-- Buscador Rápido + Resultados Inmediatos (arriba de Deudores y Clientes Sugeridos) -->
+  <!-- Buscador Rápido + Resultados Inmediatos -->
   <div class="bg-slate-800/60 border border-slate-700 rounded-xl p-4 space-y-3">
     <div class="relative flex items-center">
       <span class="absolute left-3 text-slate-400 text-sm pointer-events-none">🔍</span>
@@ -784,7 +756,7 @@
     {/if}
   </div>
 
-  <!-- Menú Desplegable: Deudores / Por Cobrar (dinero y envases, plegado por defecto) -->
+  <!-- Menú Desplegable: Deudores / Por Cobrar -->
   <div class="bg-rose-950/20 border border-rose-800/50 rounded-xl p-4 space-y-3">
     <button
       type="button"
@@ -911,78 +883,87 @@
     {/if}
   </div>
 
-  <!-- Sección de Alertas Inteligentes -->
+  <!-- Menú Desplegable: Clientes Sugeridos a Contactar Hoy -->
   <div class="bg-cyan-950/30 border border-cyan-800/50 rounded-xl p-4 space-y-3">
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <h3 class="font-bold text-cyan-300 text-sm flex items-center gap-2">
-        🔔 Clientes Sugeridos a Contactar Hoy ({suggestedClients.length})
-      </h3>
-      <span class="text-[11px] text-cyan-400/80 bg-cyan-900/40 px-2.5 py-1 rounded-md border border-cyan-700/40">
-        Basado en su frecuencia de compra
-      </span>
-    </div>
+    <button
+      type="button"
+      onclick={() => (showSuggested = !showSuggested)}
+      class="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+    >
+      <div class="flex items-center gap-2 min-w-0">
+        <h3 class="font-bold text-cyan-300 text-sm">
+          🔔 Clientes Sugeridos a Contactar Hoy ({suggestedClients.length})
+        </h3>
+      </div>
 
-    {#if loading}
-      <p class="text-xs text-slate-400 animate-pulse">Calculando frecuencias...</p>
-    {:else if suggestedClients.length === 0}
-      <p class="text-xs text-slate-400">No hay clientes pendientes de contacto por frecuencia el día de hoy. ¡Todo en orden!</p>
-    {:else}
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-        {#each suggestedClients as client}
-          {@const lastDelivery = getEffectiveLastDelivery(client)}
-          {@const status = getDeliveryStatus(client)}
-          {@const balance = getBalanceBadge(client)}
-          {@const tarifa = obtenerPrecioCliente(client)}
-          {@const alreadyInRoute = pendingClientIds.has(client.id)}
-          <div class="bg-slate-900/90 border border-cyan-900/60 rounded-lg p-3 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 shadow-sm min-w-0">
-            <div class="min-w-0 space-y-1.5">
-              <h4 class="font-bold text-slate-100 text-sm truncate">{client.name}</h4>
-              <p class="text-[11px] text-slate-400">Última entrega: {lastDelivery || 'Ninguna'} ({Number(client.defaultGarafones) || 2} garrafones · ${tarifa})</p>
-              <div class="flex flex-wrap items-center gap-1.5">
-                <span class="inline-block text-[11px] px-2.5 py-0.5 rounded-md border {status.class}">
-                  {status.text}
-                </span>
-                <span class="inline-block text-[11px] px-2.5 py-0.5 rounded-md border {balance.class}">
-                  {balance.text}
-                </span>
+      <span class="shrink-0 text-xs bg-slate-900 hover:bg-slate-950 text-cyan-300 border border-cyan-700/60 px-3 py-1.5 rounded-lg font-semibold">
+        {showSuggested ? '▲ Ocultar' : '▼ Mostrar'}
+      </span>
+    </button>
+
+    {#if showSuggested}
+      {#if loading}
+        <p class="text-xs text-slate-400 animate-pulse">Calculando frecuencias...</p>
+      {:else if suggestedClients.length === 0}
+        <p class="text-xs text-slate-400">No hay clientes pendientes de contacto por frecuencia el día de hoy. ¡Todo en orden!</p>
+      {:else}
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+          {#each suggestedClients as client}
+            {@const lastDelivery = getEffectiveLastDelivery(client)}
+            {@const status = getDeliveryStatus(client)}
+            {@const balance = getBalanceBadge(client)}
+            {@const tarifa = obtenerPrecioCliente(client)}
+            {@const alreadyInRoute = pendingClientIds.has(client.id)}
+            <div class="bg-slate-900/90 border border-cyan-900/60 rounded-lg p-3 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 shadow-sm min-w-0">
+              <div class="min-w-0 space-y-1.5">
+                <h4 class="font-bold text-slate-100 text-sm truncate">{client.name}</h4>
+                <p class="text-[11px] text-slate-400">Última entrega: {lastDelivery || 'Ninguna'} ({Number(client.defaultGarafones) || 2} garrafones · ${tarifa})</p>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="inline-block text-[11px] px-2.5 py-0.5 rounded-md border {status.class}">
+                    {status.text}
+                  </span>
+                  <span class="inline-block text-[11px] px-2.5 py-0.5 rounded-md border {balance.class}">
+                    {balance.text}
+                  </span>
+                </div>
+              </div>
+
+              <div class="w-full sm:w-auto flex items-center justify-end gap-2 shrink-0">
+                {#if alreadyInRoute}
+                  <span class="text-[11px] bg-cyan-950/80 text-cyan-300 border border-cyan-700/60 px-2.5 py-1.5 rounded-lg font-bold">
+                    ✅ En ruta
+                  </span>
+                {:else}
+                  <button
+                    type="button"
+                    onclick={() => openQuickOrderModal(client)}
+                    disabled={creatingOrder}
+                    class="bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 text-xs font-bold px-3 py-2 rounded-lg transition-colors flex items-center gap-1 shadow cursor-pointer"
+                  >
+                    🚚 Pedido
+                  </button>
+                {/if}
+
+                {#if client.phone}
+                  <button 
+                    type="button"
+                    onclick={() => openWhatsApp(client)}
+                    class="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold px-3 py-2 rounded-lg transition-colors flex items-center gap-1.5 shadow cursor-pointer"
+                  >
+                    💬 Contactar
+                  </button>
+                {:else}
+                  <span class="text-[10px] text-slate-500 italic">Sin teléfono</span>
+                {/if}
               </div>
             </div>
-
-            <div class="w-full sm:w-auto flex items-center justify-end gap-2 shrink-0">
-              {#if alreadyInRoute}
-                <span class="text-[11px] bg-cyan-950/80 text-cyan-300 border border-cyan-700/60 px-2.5 py-1.5 rounded-lg font-bold">
-                  ✅ En ruta
-                </span>
-              {:else}
-                <button
-                  type="button"
-                  onclick={() => openQuickOrderModal(client)}
-                  disabled={creatingOrder}
-                  class="bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 text-xs font-bold px-3 py-2 rounded-lg transition-colors flex items-center gap-1 shadow cursor-pointer"
-                >
-                  🚚 Pedido
-                </button>
-              {/if}
-
-              {#if client.phone}
-                <button 
-                  type="button"
-                  onclick={() => openWhatsApp(client)}
-                  class="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold px-3 py-2 rounded-lg transition-colors flex items-center gap-1.5 shadow cursor-pointer"
-                >
-                  💬 Contactar
-                </button>
-              {:else}
-                <span class="text-[10px] text-slate-500 italic">Sin teléfono</span>
-              {/if}
-            </div>
-          </div>
-        {/each}
-      </div>
+          {/each}
+        </div>
+      {/if}
     {/if}
   </div>
 
-  <!-- Listado General de Clientes (Contraído por defecto) -->
+  <!-- Listado General de Clientes (Contraído por defecto, sin contador total) -->
   <div class="bg-slate-800/40 border border-slate-700/80 rounded-xl p-4 space-y-3">
     <button
       type="button"
@@ -991,7 +972,7 @@
     >
       <div class="flex items-center gap-2 min-w-0">
         <h3 class="font-bold text-slate-200 text-sm">
-          Directorio General de Clientes ({clients.length})
+          Directorio General de Clientes
         </h3>
       </div>
 
@@ -1028,7 +1009,6 @@
                 </div>
               </div>
 
-              <!-- Indicador Dinámico de Días Restantes -->
               <div class="flex items-center justify-between gap-2 text-xs px-3 py-2 rounded-lg border {status.class}">
                 <span>Estado de consumo:</span>
                 <strong class="font-bold text-right">{status.text}</strong>
@@ -1050,7 +1030,6 @@
                 {/if}
               </div>
 
-              <!-- Control de Envases y Estado -->
               <div class="grid grid-cols-2 gap-2 text-xs pt-1">
                 <div class="bg-slate-900/80 p-2 rounded border border-slate-800 text-center">
                   <span class="text-slate-400 block">Envases Prestados</span>
@@ -1074,6 +1053,18 @@
         </div>
       {/if}
     {/if}
+  </div>
+
+  <!-- Acción secundaria hasta abajo -->
+  <div class="flex flex-wrap justify-center items-center gap-3 bg-slate-800/60 p-4 rounded-xl border border-slate-700">
+    <button 
+      type="button"
+      onclick={() => showModal = true}
+      disabled={savingClient || creatingOrder}
+      class="bg-cyan-500 hover:bg-cyan-600 disabled:opacity-50 text-slate-950 font-bold px-5 py-2.5 rounded-lg text-sm transition-colors shadow-lg flex items-center justify-center gap-2 cursor-pointer"
+    >
+      ➕ Nuevo Cliente
+    </button>
   </div>
 
   <!-- Modal para Montar Deuda -->

@@ -397,14 +397,6 @@
     ]);
   }
 
-  function openNewOrderModal() {
-    if (delivering || creatingOrder) return;
-    selectedClientId = '';
-    customGarafones = 2;
-    orderScheduledDate = getTodayDateKey();
-    showNewOrderModal = true;
-  }
-
   function handleSelectClientChange() {
     const client = clients.find(c => c.id === selectedClientId);
     if (!client) return;
@@ -784,23 +776,6 @@
 </script>
 
 <div class="space-y-6">
-  <!-- Cabecera de la Ruta -->
-  <div class="flex flex-col sm:flex-row justify-between items-center text-center sm:text-left gap-4 bg-slate-800/60 p-4 rounded-xl border border-slate-700">
-    <div>
-      <h2 class="text-xl font-bold text-cyan-300">🚚 Ruta de Entregas del Día</h2>
-      <p class="text-xs text-slate-400">
-        {orderedTodayOrders.length} para hoy/vencidos · {futurePendingOrders.length} programado(s) para otro día.
-      </p>
-    </div>
-    <button 
-      onclick={openNewOrderModal}
-      disabled={delivering || creatingOrder}
-      class="w-full sm:w-auto bg-cyan-500 hover:bg-cyan-600 disabled:opacity-50 text-slate-950 font-bold px-4 py-2.5 rounded-lg text-sm transition-colors shadow-lg flex items-center justify-center gap-2 cursor-pointer"
-    >
-      ➕ Agregar Pedido Rápido
-    </button>
-  </div>
-
   <!-- Barra Centrada Arriba de los Pedidos de Hoy: Ruta Óptima, Resumen y Carga del Carro -->
   {#if !loading && orderedTodayOrders.length > 0}
     <div class="bg-slate-800/80 border border-emerald-500/30 rounded-xl p-4 flex flex-col items-center justify-center gap-3 shadow-lg text-center">

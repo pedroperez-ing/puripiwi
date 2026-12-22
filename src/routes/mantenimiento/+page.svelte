@@ -413,7 +413,6 @@
     };
   });
 
-  // Resumen financiero claro: Ventas - Gastos = Ganancia (Semana, Mes, Año + periodo anterior)
   let moneySummary = $derived.by(() => {
     const now = new Date();
     const curMonthKey = getMonthKey(now);
@@ -511,7 +510,6 @@
     };
   });
 
-  // Cartera de clientes: por cobrar (en contra) vs. saldos a favor (tú les debes)
   let portfolioSummary = $derived.by(() => {
     let porCobrar = 0;
     let aFavorClientes = 0;
@@ -537,7 +535,6 @@
     };
   });
 
-  // Predicción de ventas por día, semana y mes
   let salesPrediction = $derived.by(() => calcularPrediccionVentas(clientsData, costConfig));
 
   let unitCosts = $derived.by(() =>
@@ -684,89 +681,13 @@
 </script>
 
 <div class="space-y-6">
-  <!-- Cabecera -->
-  <div class="flex flex-col sm:flex-row justify-between items-center text-center sm:text-left gap-4 bg-slate-800/60 p-4 rounded-xl border border-slate-700">
-    <div>
-      <h2 class="text-xl font-bold text-cyan-300">⚙️ Mantenimiento de Equipos & Contabilidad</h2>
-      <p class="text-xs text-slate-400">Supervisa purificación, cobro real, cartera, predicción y costos por garrafón.</p>
-    </div>
-    <button
-      type="button"
-      onclick={() => (showCostEditor = !showCostEditor)}
-      class="w-full sm:w-auto bg-slate-900 hover:bg-slate-950 text-cyan-300 border border-cyan-700/60 font-bold px-4 py-2.5 rounded-lg text-xs transition-colors cursor-pointer"
-    >
-      {showCostEditor ? '✖ Cerrar Tarifas' : '💲 Configurar Costos y Tarifas'}
-    </button>
-  </div>
-
-  <!-- Editor de Parámetros de Costos -->
-  {#if showCostEditor}
-    <div class="bg-slate-900/90 border border-cyan-800/60 rounded-xl p-5 space-y-4 shadow-xl">
-      <div>
-        <h3 class="font-bold text-cyan-300 text-base">💲 Parámetros Base de Producción y Reparto</h3>
-        <p class="text-xs text-slate-400">Ajusta precios unitarios o rendimientos cuando cambien tus insumos.</p>
-      </div>
-
-      <form onsubmit={saveCostConfig} class="space-y-4 text-xs">
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div class="bg-slate-950 p-3 rounded-lg border border-slate-800 space-y-1">
-            <label class="block text-slate-400 font-semibold">Precio Promedio Garrafón ($)</label>
-            <input type="number" step="0.01" min="0" bind:value={costConfig.precioGarrafon} disabled={savingCosts} class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-slate-100" />
-          </div>
-          <div class="bg-slate-950 p-3 rounded-lg border border-slate-800 space-y-1">
-            <label class="block text-slate-400 font-semibold">Tapa con Liner c/u ($)</label>
-            <input type="number" step="0.01" min="0" bind:value={costConfig.costoTapa} disabled={savingCosts} class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-slate-100" />
-          </div>
-          <div class="bg-slate-950 p-3 rounded-lg border border-slate-800 space-y-1">
-            <label class="block text-slate-400 font-semibold">Sello Termoencogible c/u ($)</label>
-            <input type="number" step="0.01" min="0" bind:value={costConfig.costoSello} disabled={savingCosts} class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-slate-100" />
-          </div>
-          <div class="bg-slate-950 p-3 rounded-lg border border-slate-800 space-y-1">
-            <label class="block text-slate-400 font-semibold">Jabón y Cloro / Garrafón ($)</label>
-            <input type="number" step="0.01" min="0" bind:value={costConfig.costoJabonCloro} disabled={savingCosts} class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-slate-100" />
-          </div>
-          <div class="bg-slate-950 p-3 rounded-lg border border-slate-800 space-y-1">
-            <label class="block text-slate-400 font-semibold">Rendimiento Carro (km/L)</label>
-            <input type="number" step="0.1" min="1" bind:value={costConfig.rendimientoKmPorLitro} disabled={savingCosts} class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-slate-100" />
-          </div>
-          <div class="bg-slate-950 p-3 rounded-lg border border-slate-800 space-y-1">
-            <label class="block text-slate-400 font-semibold">Precio Gasolina / Litro ($)</label>
-            <input type="number" step="0.01" min="0" bind:value={costConfig.precioGasolinaLitro} disabled={savingCosts} class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-slate-100" />
-          </div>
-          <div class="bg-slate-950 p-3 rounded-lg border border-slate-800 space-y-1">
-            <label class="block text-slate-400 font-semibold">Juego de 3 Filtros ($)</label>
-            <input type="number" step="0.01" min="0" bind:value={costConfig.costoJuegoFiltros} disabled={savingCosts} class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-slate-100" />
-          </div>
-          <div class="bg-slate-950 p-3 rounded-lg border border-slate-800 space-y-1">
-            <label class="block text-slate-400 font-semibold">Membrana Ósmosis c/u ($)</label>
-            <input type="number" step="0.01" min="0" bind:value={costConfig.costoMembranaUnitaria} disabled={savingCosts} class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-slate-100" />
-          </div>
-          <div class="bg-slate-950 p-3 rounded-lg border border-slate-800 space-y-1">
-            <label class="block text-slate-400 font-semibold">Cantidad de Membranas</label>
-            <input type="number" min="1" bind:value={costConfig.cantidadMembranas} disabled={savingCosts} class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-slate-100" />
-          </div>
-        </div>
-
-        <div class="flex justify-end">
-          <button
-            type="submit"
-            disabled={savingCosts}
-            class="bg-cyan-500 hover:bg-cyan-600 disabled:opacity-50 text-slate-950 font-bold px-5 py-2 rounded-lg cursor-pointer"
-          >
-            {savingCosts ? 'Guardando...' : 'Guardar Tarifas'}
-          </button>
-        </div>
-      </form>
-    </div>
-  {/if}
-
   {#if loading}
     <div class="text-center py-12 text-slate-400 animate-pulse">Cargando registros...</div>
   {:else}
     <!-- SECCIÓN 1: CONTABILIDAD DE VENTAS (VOLUMEN) -->
     <div class="space-y-3">
       <h3 class="font-bold text-slate-200 text-sm text-center sm:text-left">📊 Balance de Garrafones Vendidos</h3>
-      
+
       <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div class="bg-slate-800/80 border border-slate-700 p-4 rounded-xl text-center space-y-1 shadow-md min-w-0">
           <span class="text-xs text-slate-400 uppercase font-semibold">Semana Actual</span>
@@ -799,10 +720,7 @@
 
     <!-- SECCIÓN 1B: RESUMEN DE DINERO (VENTAS - GASTOS = GANANCIA) -->
     <div class="space-y-3">
-      <div class="flex flex-wrap items-center justify-between gap-2 text-center sm:text-left">
-        <h3 class="font-bold text-slate-200 text-sm">💰 Resumen Financiero (Ventas − Gastos = Ganancia)</h3>
-        <span class="text-[11px] text-slate-400">Descuenta insumos directos, gasolina y mantenimientos registrados</span>
-      </div>
+      <h3 class="font-bold text-slate-200 text-sm text-center sm:text-left">💰 Ventas − Gastos = Ganancia</h3>
 
       <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div class="bg-slate-800/80 border border-emerald-800/40 p-4 rounded-xl text-center space-y-1.5 shadow-md min-w-0">
@@ -851,42 +769,39 @@
 
     <!-- SECCIÓN 1C: CARTERA (POR COBRAR VS. SALDOS A FAVOR) -->
     <div class="space-y-3">
-      <h3 class="font-bold text-slate-200 text-sm text-center sm:text-left">🧾 Cartera y Saldos de Clientes</h3>
+      <h3 class="font-bold text-slate-200 text-sm text-center sm:text-left">🧾 Cartera y Saldos</h3>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div class="bg-slate-800/80 border border-rose-800/60 p-4 rounded-xl space-y-1">
-          <span class="text-xs text-rose-300 uppercase font-semibold">Por Cobrar (Saldo en Contra)</span>
+          <span class="text-xs text-rose-300 uppercase font-semibold">Por Cobrar</span>
           <div class="text-2xl font-black text-rose-400">{formatMoney(portfolioSummary.porCobrar)}</div>
-          <p class="text-[11px] text-slate-400">{portfolioSummary.clientesConAdeudo} cliente(s) con adeudo pendiente</p>
+          <p class="text-[11px] text-slate-400">{portfolioSummary.clientesConAdeudo} cliente(s)</p>
         </div>
         <div class="bg-slate-800/80 border border-emerald-800/60 p-4 rounded-xl space-y-1">
-          <span class="text-xs text-emerald-300 uppercase font-semibold">Saldos a Favor (Tú Les Debes)</span>
+          <span class="text-xs text-emerald-300 uppercase font-semibold">Saldos a Favor</span>
           <div class="text-2xl font-black text-emerald-400">{formatMoney(portfolioSummary.aFavorClientes)}</div>
-          <p class="text-[11px] text-slate-400">{portfolioSummary.clientesConSaldoAFavor} cliente(s) con crédito a favor</p>
+          <p class="text-[11px] text-slate-400">{portfolioSummary.clientesConSaldoAFavor} cliente(s)</p>
         </div>
       </div>
     </div>
 
     <!-- SECCIÓN 1D: PREDICCIÓN DE VENTAS (DÍA / SEMANA / MES) -->
     <div class="space-y-3">
-      <div class="flex flex-wrap items-center justify-between gap-2 text-center sm:text-left">
-        <h3 class="font-bold text-slate-200 text-sm">🔮 Predicción de Ventas (Día / Semana / Mes)</h3>
-        <span class="text-[11px] text-slate-400">Basada en {salesPrediction.clientesActivosEvaluados} clientes activos, frecuencia y tarifa propia</span>
-      </div>
+      <h3 class="font-bold text-slate-200 text-sm text-center sm:text-left">🔮 Predicción de Ventas</h3>
       <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div class="bg-slate-800/80 border border-cyan-800/50 p-4 rounded-xl text-center space-y-1">
-          <span class="text-xs text-slate-400 uppercase font-semibold">Estimado Hoy (Día)</span>
+          <span class="text-xs text-slate-400 uppercase font-semibold">Hoy</span>
           <div class="text-2xl font-black text-cyan-300">{salesPrediction.dia.garrafonesProbable} garrafones</div>
           <p class="text-[11px] text-slate-400">Conservador: {salesPrediction.dia.garrafonesConservador}</p>
           <p class="text-xs text-emerald-300 font-bold">{formatMoney(salesPrediction.dia.ingresoProbable)}</p>
         </div>
         <div class="bg-slate-800/80 border border-cyan-800/50 p-4 rounded-xl text-center space-y-1">
-          <span class="text-xs text-slate-400 uppercase font-semibold">Estimado Semana</span>
+          <span class="text-xs text-slate-400 uppercase font-semibold">Semana</span>
           <div class="text-2xl font-black text-cyan-300">{salesPrediction.semana.garrafonesProbable} garrafones</div>
           <p class="text-[11px] text-slate-400">Conservador: {salesPrediction.semana.garrafonesConservador}</p>
           <p class="text-xs text-emerald-300 font-bold">{formatMoney(salesPrediction.semana.ingresoProbable)}</p>
         </div>
         <div class="bg-slate-800/80 border border-cyan-800/50 p-4 rounded-xl text-center space-y-1">
-          <span class="text-xs text-slate-400 uppercase font-semibold">Estimado Mes</span>
+          <span class="text-xs text-slate-400 uppercase font-semibold">Mes</span>
           <div class="text-2xl font-black text-cyan-300">{salesPrediction.mes.garrafonesProbable} garrafones</div>
           <p class="text-[11px] text-slate-400">Conservador: {salesPrediction.mes.garrafonesConservador}</p>
           <p class="text-xs text-emerald-300 font-bold">{formatMoney(salesPrediction.mes.ingresoProbable)}</p>
@@ -898,18 +813,18 @@
     <div class="bg-slate-800/70 border border-cyan-800/40 rounded-xl p-5 space-y-4">
       <div class="flex flex-col sm:flex-row justify-between items-center gap-2 text-center sm:text-left">
         <div>
-          <h3 class="font-bold text-cyan-300 text-base">🧮 Costo Real de Producción y Reparto por Garrafón</h3>
-          <p class="text-xs text-slate-400">Precio promedio de venta: <strong class="text-slate-200">{formatMoney(costConfig.precioGarrafon)}</strong> · Ciclo filtros: <strong class="text-cyan-300">{maint.garrafonesDesdeFiltros}</strong> garrafones · Ciclo ósmosis: <strong class="text-cyan-300">{maint.garrafonesDesdeMembrana}</strong> garrafones</p>
+          <h3 class="font-bold text-cyan-300 text-base">🧮 Costo Real por Garrafón</h3>
+          <p class="text-xs text-slate-400">Promedio: <strong class="text-slate-200">{formatMoney(costConfig.precioGarrafon)}</strong> · Filtros: <strong class="text-cyan-300">{maint.garrafonesDesdeFiltros}</strong> · Ósmosis: <strong class="text-cyan-300">{maint.garrafonesDesdeMembrana}</strong></p>
         </div>
       </div>
 
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
         <div class="bg-slate-900/90 border border-slate-700 p-3 rounded-lg">
-          <span class="text-slate-400 block">Costo Real / Garrafón</span>
+          <span class="text-slate-400 block">Costo Real</span>
           <strong class="text-amber-300 text-lg font-black">{formatMoney(unitCosts.costoUnitarioReal)}</strong>
         </div>
         <div class="bg-slate-900/90 border border-slate-700 p-3 rounded-lg">
-          <span class="text-slate-400 block">Utilidad Neta / Garrafón</span>
+          <span class="text-slate-400 block">Utilidad Neta</span>
           <strong class="{unitCosts.utilidadUnitaria >= 0 ? 'text-emerald-400' : 'text-rose-400'} text-lg font-black">{formatMoney(unitCosts.utilidadUnitaria)}</strong>
         </div>
         <div class="bg-slate-900/90 border border-slate-700 p-3 rounded-lg">
@@ -918,7 +833,7 @@
           <span class="text-[10px] text-slate-500 block">({formatMoney(costConfig.costoTapa)} + {formatMoney(costConfig.costoSello)} + {formatMoney(costConfig.costoJabonCloro)})</span>
         </div>
         <div class="bg-slate-900/90 border border-slate-700 p-3 rounded-lg">
-          <span class="text-slate-400 block">Gasolina / Filtros / Ósmosis</span>
+          <span class="text-slate-400 block">Gas / Filtros / Ósmosis</span>
           <strong class="text-cyan-300 text-xs font-bold block mt-0.5">
             ⛽ {formatMoney(unitCosts.gasolinaPorGarrafon)} · 🧪 {formatMoney(unitCosts.filtrosPorGarrafon)} · 💧 {formatMoney(unitCosts.osmosisPorGarrafon)}
           </strong>
@@ -928,10 +843,7 @@
 
     <!-- SECCIÓN 3: MANTENIMIENTO DE EQUIPOS -->
     <div class="bg-slate-800/60 border border-slate-700 rounded-xl p-5 space-y-4 min-w-0 overflow-hidden">
-      <div class="text-center sm:text-left">
-        <h3 class="font-bold text-cyan-300 text-base">🛠️ Mantenimiento de Sistemas de Purificación</h3>
-        <p class="text-xs text-slate-400">Al cambiar la fecha de filtros o membranas y guardar, se actualiza el ciclo y se registra en tu informe.</p>
-      </div>
+      <h3 class="font-bold text-cyan-300 text-base text-center sm:text-left">🛠️ Mantenimiento</h3>
 
       <form onsubmit={saveMaintenance} class="space-y-4 text-sm min-w-0">
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 min-w-0">
@@ -943,23 +855,23 @@
           <div class="bg-slate-900/80 p-3 rounded-lg border border-slate-700 space-y-2 min-w-0 overflow-hidden">
             <label class="block text-xs font-bold text-slate-300">🔄 Último Cambio de Filtros</label>
             <input type="date" bind:value={maint.lastFiltros} disabled={saving} class="w-full min-w-0 max-w-full box-border bg-slate-950 border border-slate-700 rounded-lg p-2 text-slate-100 text-xs focus:border-cyan-400 focus:outline-none" />
-            <span class="text-[11px] text-slate-400 block">Juegos ocupados acumulados: <strong class="text-cyan-300">{maint.juegosFiltrosUsadosTotal}</strong></span>
+            <span class="text-[11px] text-slate-400 block">Juegos acumulados: <strong class="text-cyan-300">{maint.juegosFiltrosUsadosTotal}</strong></span>
           </div>
 
           <div class="bg-slate-900/80 p-3 rounded-lg border border-slate-700 space-y-2 min-w-0 overflow-hidden">
             <label class="block text-xs font-bold text-slate-300">💧 Membrana Ósmosis Inversa</label>
             <input type="date" bind:value={maint.lastMembrana} disabled={saving} class="w-full min-w-0 max-w-full box-border bg-slate-950 border border-slate-700 rounded-lg p-2 text-slate-100 text-xs focus:border-cyan-400 focus:outline-none" />
-            <span class="text-[11px] text-slate-400 block">Cambios registrados: <strong class="text-emerald-300">{maint.cambiosOsmosisHistorial.length}</strong></span>
+            <span class="text-[11px] text-slate-400 block">Cambios: <strong class="text-emerald-300">{maint.cambiosOsmosisHistorial.length}</strong></span>
           </div>
         </div>
 
         <div class="flex justify-center sm:justify-end pt-2">
-          <button 
-            type="submit" 
+          <button
+            type="submit"
             disabled={saving}
             class="w-full sm:w-auto bg-cyan-500 hover:bg-cyan-600 text-slate-950 font-bold px-6 py-2.5 rounded-xl transition-colors shadow-lg text-sm cursor-pointer disabled:opacity-50"
           >
-            {saving ? 'Guardando...' : '💾 Guardar Fechas de Mantenimiento'}
+            {saving ? 'Guardando...' : '💾 Guardar Fechas'}
           </button>
         </div>
       </form>
@@ -968,10 +880,7 @@
     <!-- SECCIÓN 4: INFORME MENSUAL Y ANUAL -->
     <div class="bg-slate-800/70 border border-slate-700 rounded-xl p-5 space-y-4">
       <div class="flex flex-col sm:flex-row justify-between items-center gap-3">
-        <div class="text-center sm:text-left">
-          <h3 class="font-bold text-cyan-300 text-base">📑 Informes Mensual y Anual</h3>
-          <p class="text-xs text-slate-400">Consulta o descarga el resumen con fechas de cambio de ósmosis y total de filtros usados.</p>
-        </div>
+        <h3 class="font-bold text-cyan-300 text-base">📑 Informes</h3>
 
         <div class="flex flex-wrap items-center justify-center gap-2 text-xs">
           <button
@@ -1012,7 +921,7 @@
             onclick={downloadReportFile}
             class="bg-emerald-600 hover:bg-emerald-500 text-white font-bold px-3.5 py-1.5 rounded-lg cursor-pointer"
           >
-            ⬇️ Descargar Informe
+            ⬇️ Descargar
           </button>
         </div>
       </div>
@@ -1065,10 +974,7 @@
     <!-- SECCIÓN 5: MAPA DE CALOR BAJO DEMANDA -->
     <div class="bg-slate-800/60 border border-slate-700 rounded-xl p-5 space-y-4">
       <div class="flex flex-col sm:flex-row justify-between items-center gap-3 text-center sm:text-left">
-        <div>
-          <h3 class="font-bold text-cyan-300 text-base">🗺️ Mapa de Calor de Clientes y Demanda</h3>
-          <p class="text-xs text-slate-400">Visualiza bajo demanda en qué zonas se concentran tus clientes y garrafones habituales.</p>
-        </div>
+        <h3 class="font-bold text-cyan-300 text-base">🗺️ Mapa de Calor</h3>
 
         <div class="flex items-center gap-2 w-full sm:w-auto justify-center">
           {#if showHeatmap}
@@ -1100,6 +1006,78 @@
         {:else}
           <HeatmapClientes clients={clientsData} />
         {/if}
+      {/if}
+    </div>
+
+    <!-- SECCIÓN 6 (AL FINAL): CONFIGURAR COSTOS Y TARIFAS -->
+    <div class="bg-slate-800/60 border border-slate-700 rounded-xl p-4 space-y-4">
+      <div class="flex justify-center">
+        <button
+          type="button"
+          onclick={() => (showCostEditor = !showCostEditor)}
+          class="w-full sm:w-auto bg-slate-900 hover:bg-slate-950 text-cyan-300 border border-cyan-700/60 font-bold px-5 py-2.5 rounded-lg text-xs transition-colors cursor-pointer"
+        >
+          {showCostEditor ? '✖ Cerrar Tarifas' : '💲 Configurar Costos y Tarifas'}
+        </button>
+      </div>
+
+      {#if showCostEditor}
+        <div class="bg-slate-900/90 border border-cyan-800/60 rounded-xl p-5 space-y-4 shadow-xl">
+          <div>
+            <h3 class="font-bold text-cyan-300 text-base">💲 Parámetros Base de Producción y Reparto</h3>
+          </div>
+
+          <form onsubmit={saveCostConfig} class="space-y-4 text-xs">
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div class="bg-slate-950 p-3 rounded-lg border border-slate-800 space-y-1">
+                <label class="block text-slate-400 font-semibold">Precio Promedio Garrafón ($)</label>
+                <input type="number" step="0.01" min="0" bind:value={costConfig.precioGarrafon} disabled={savingCosts} class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-slate-100" />
+              </div>
+              <div class="bg-slate-950 p-3 rounded-lg border border-slate-800 space-y-1">
+                <label class="block text-slate-400 font-semibold">Tapa con Liner c/u ($)</label>
+                <input type="number" step="0.01" min="0" bind:value={costConfig.costoTapa} disabled={savingCosts} class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-slate-100" />
+              </div>
+              <div class="bg-slate-950 p-3 rounded-lg border border-slate-800 space-y-1">
+                <label class="block text-slate-400 font-semibold">Sello Termoencogible c/u ($)</label>
+                <input type="number" step="0.01" min="0" bind:value={costConfig.costoSello} disabled={savingCosts} class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-slate-100" />
+              </div>
+              <div class="bg-slate-950 p-3 rounded-lg border border-slate-800 space-y-1">
+                <label class="block text-slate-400 font-semibold">Jabón y Cloro / Garrafón ($)</label>
+                <input type="number" step="0.01" min="0" bind:value={costConfig.costoJabonCloro} disabled={savingCosts} class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-slate-100" />
+              </div>
+              <div class="bg-slate-950 p-3 rounded-lg border border-slate-800 space-y-1">
+                <label class="block text-slate-400 font-semibold">Rendimiento Carro (km/L)</label>
+                <input type="number" step="0.1" min="1" bind:value={costConfig.rendimientoKmPorLitro} disabled={savingCosts} class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-slate-100" />
+              </div>
+              <div class="bg-slate-950 p-3 rounded-lg border border-slate-800 space-y-1">
+                <label class="block text-slate-400 font-semibold">Precio Gasolina / Litro ($)</label>
+                <input type="number" step="0.01" min="0" bind:value={costConfig.precioGasolinaLitro} disabled={savingCosts} class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-slate-100" />
+              </div>
+              <div class="bg-slate-950 p-3 rounded-lg border border-slate-800 space-y-1">
+                <label class="block text-slate-400 font-semibold">Juego de 3 Filtros ($)</label>
+                <input type="number" step="0.01" min="0" bind:value={costConfig.costoJuegoFiltros} disabled={savingCosts} class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-slate-100" />
+              </div>
+              <div class="bg-slate-950 p-3 rounded-lg border border-slate-800 space-y-1">
+                <label class="block text-slate-400 font-semibold">Membrana Ósmosis c/u ($)</label>
+                <input type="number" step="0.01" min="0" bind:value={costConfig.costoMembranaUnitaria} disabled={savingCosts} class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-slate-100" />
+              </div>
+              <div class="bg-slate-950 p-3 rounded-lg border border-slate-800 space-y-1">
+                <label class="block text-slate-400 font-semibold">Cantidad de Membranas</label>
+                <input type="number" min="1" bind:value={costConfig.cantidadMembranas} disabled={savingCosts} class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-slate-100" />
+              </div>
+            </div>
+
+            <div class="flex justify-end">
+              <button
+                type="submit"
+                disabled={savingCosts}
+                class="bg-cyan-500 hover:bg-cyan-600 disabled:opacity-50 text-slate-950 font-bold px-5 py-2 rounded-lg cursor-pointer"
+              >
+                {savingCosts ? 'Guardando...' : 'Guardar Tarifas'}
+              </button>
+            </div>
+          </form>
+        </div>
       {/if}
     </div>
   {/if}
