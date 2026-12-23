@@ -74,6 +74,14 @@
   let customGarafones = $state(2);
   let orderScheduledDate = $state('');
 
+  // Estados para editar un pedido pendiente
+  let showEditOrderModal = $state(false);
+  let orderToEdit = $state<Order | null>(null);
+  let editGarafones = $state(1);
+  let editUnitPrice = $state(25);
+  let editScheduledDate = $state('');
+  let editingOrder = $state(false);
+
   // Estados para el Modal de "Doble Check" de Entrega, Envases y Cobro
   let showDeliverModal = $state(false);
   let orderToDeliver = $state<Order | null>(null);
@@ -207,6 +215,65 @@
       return client.saldoCuenta;
     }
     return Number(order.clientSaldoCuenta) || 0;
+  }
+
+  function openEditOrderModal(order: Order) {
+    if (editingOrder || delivering || creatingOrder) return;
+    orderToEdit = order;
+    editGarafones = Math.max(1, Number(order.garafones) || 1);
+    editUnitPrice = getOrderUnitPrice(order);
+    editScheduledDate = getOrderScheduledKey(order);
+    showEditOrderModal = true;
+  }
+
+  function adjustEditGarafones(delta: number) {
+    editGarafones = Math.max(1, (Number(editGarafones) || 1) + delta);
+  }
+
+  async function handleSaveOrderEdit(e: Event) {
+    e.preventDefault();
+    if (!orderToEdit || editingOrder) return;
+
+    const nextQty = Math.max(1, Math.floor(Number(editGarafones) || 1));
+    const nextPrice = Math.max(0, Number(editUnitPrice) || 0);
+    const todayKey = getTodayDateKey();
+    const nextScheduledFor = /^\d{4}-\d{2}-\d{2}$/.test(editScheduledDate)
+      ? editScheduledDate
+      : todayKey;
+    const nextIsFutureOrder = nextScheduledFor > todayKey;
+
+    editingOrder = true;
+    try {
+      const targetId = orderToEdit.id;
+      await updateDoc(doc(db, 'orders', targetId), {
+        garafones: nextQty,
+        clientPrecioGarrafon: nextPrice,
+        scheduledFor: nextScheduledFor,
+        isFutureOrder: nextIsFutureOrder
+      });
+
+      orders = orders.map(o =>
+        o.id === targetId
+          ? {
+              ...o,
+              garafones: nextQty,
+              clientPrecioGarrafon: nextPrice,
+              scheduledFor: nextScheduledFor,
+              isFutureOrder: nextIsFutureOrder
+            }
+          : o
+      );
+
+      showEditOrderModal = false;
+      orderToEdit = null;
+    } catch (error: any) {
+      console.error('Error al editar pedido:', error);
+      alert(
+        `No se pudo actualizar el pedido (${error?.code || error?.message || 'error de red'}). Revisa tu conexión e intenta de nuevo.`
+      );
+    } finally {
+      editingOrder = false;
+    }
   }
 
   async function updateSalesAndAccounting(
@@ -580,7 +647,7 @@
   }
 
   function openDeliverModal(order: Order) {
-    if (delivering) return;
+    if (delivering || editingOrder) return;
     orderToDeliver = order;
     const qty = Number(order.garafones) || 0;
     emptyReturned = qty;
@@ -884,11 +951,20 @@
                 </div>
               </div>
 
-              <div class="w-full sm:w-auto flex flex-col gap-2">
+              <div class="w-full sm:w-auto flex flex-row sm:flex-col gap-2">
+                <button
+                  type="button"
+                  onclick={() => openEditOrderModal(order)}
+                  disabled={delivering || creatingOrder || editingOrder}
+                  class="flex-1 sm:flex-initial bg-slate-900 hover:bg-slate-950 disabled:opacity-50 text-cyan-300 border border-cyan-700/70 font-bold px-4 py-2.5 rounded-xl transition-all text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  ✏️ Editar
+                </button>
                 <button 
+                  type="button"
                   onclick={() => openDeliverModal(order)}
-                  disabled={delivering || creatingOrder}
-                  class="w-full sm:w-auto bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-black px-6 py-3 rounded-xl transition-all shadow-lg text-sm flex items-center justify-center gap-2 cursor-pointer active:scale-95"
+                  disabled={delivering || creatingOrder || editingOrder}
+                  class="flex-[2] sm:flex-initial bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-black px-6 py-3 rounded-xl transition-all shadow-lg text-sm flex items-center justify-center gap-2 cursor-pointer active:scale-95"
                 >
                   ✅ Ya Entregué
                 </button>
@@ -957,11 +1033,20 @@
                 </div>
               </div>
 
-              <div class="w-full sm:w-auto flex flex-col gap-2">
+              <div class="w-full sm:w-auto flex flex-row sm:flex-col gap-2">
+                <button
+                  type="button"
+                  onclick={() => openEditOrderModal(order)}
+                  disabled={delivering || creatingOrder || editingOrder}
+                  class="flex-1 sm:flex-initial bg-slate-900 hover:bg-slate-950 disabled:opacity-50 text-amber-200 border border-amber-600/60 font-bold px-4 py-2 rounded-xl transition-all text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  ✏️ Editar
+                </button>
                 <button 
+                  type="button"
                   onclick={() => openDeliverModal(order)}
-                  disabled={delivering || creatingOrder}
-                  class="w-full sm:w-auto bg-amber-600/90 hover:bg-amber-500 disabled:opacity-50 text-slate-950 font-bold px-5 py-2.5 rounded-xl transition-all shadow text-xs flex items-center justify-center gap-2 cursor-pointer"
+                  disabled={delivering || creatingOrder || editingOrder}
+                  class="flex-[2] sm:flex-initial bg-amber-600/90 hover:bg-amber-500 disabled:opacity-50 text-slate-950 font-bold px-5 py-2.5 rounded-xl transition-all shadow text-xs flex items-center justify-center gap-2 cursor-pointer"
                 >
                   ✅ Entregar Anticipado
                 </button>
@@ -971,6 +1056,142 @@
         </div>
       </div>
     {/if}
+  {/if}
+
+  <!-- Modal para Editar Pedido Pendiente -->
+  {#if showEditOrderModal && orderToEdit}
+    {@const prevQty = Number(orderToEdit.garafones) || 0}
+    {@const diffQty = (Number(editGarafones) || 0) - prevQty}
+    {@const nextTotal = (Number(editGarafones) || 0) * (Number(editUnitPrice) || 0)}
+    <div class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm flex justify-center items-center p-4 z-50">
+      <div class="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-2xl">
+        <div class="flex justify-between items-center border-b border-slate-800 pb-3">
+          <h3 class="text-lg font-bold text-cyan-300">✏️ Editar Pedido: {orderToEdit.clientName}</h3>
+          <button
+            type="button"
+            disabled={editingOrder}
+            onclick={() => { showEditOrderModal = false; orderToEdit = null; }}
+            class="text-slate-400 hover:text-white disabled:opacity-50 font-bold text-lg cursor-pointer"
+          >✕</button>
+        </div>
+
+        <form onsubmit={handleSaveOrderEdit} class="space-y-4 text-sm">
+          <div>
+            <div class="flex items-center justify-between mb-1">
+              <label class="text-xs text-slate-400">Cantidad de Garrafones</label>
+              <span class="text-[11px] text-slate-400">
+                Antes: <strong class="text-slate-200">{prevQty}</strong>
+                {#if diffQty !== 0}
+                  <span class={diffQty > 0 ? 'text-emerald-400 font-bold' : 'text-amber-300 font-bold'}>
+                    ({diffQty > 0 ? `+${diffQty}` : diffQty})
+                  </span>
+                {/if}
+              </span>
+            </div>
+            <input
+              type="number"
+              min="1"
+              bind:value={editGarafones}
+              required
+              disabled={editingOrder}
+              class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-slate-100 font-bold focus:border-cyan-400 focus:outline-none"
+            />
+            <div class="flex flex-wrap gap-1.5 mt-2">
+              <button
+                type="button"
+                disabled={editingOrder || editGarafones <= 1}
+                onclick={() => adjustEditGarafones(-1)}
+                class="text-xs px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 border border-slate-700 cursor-pointer"
+              >-1</button>
+              <button
+                type="button"
+                disabled={editingOrder}
+                onclick={() => adjustEditGarafones(1)}
+                class="text-xs px-2.5 py-1 rounded-md bg-cyan-950/80 hover:bg-cyan-900 disabled:opacity-40 text-cyan-300 border border-cyan-700/60 font-semibold cursor-pointer"
+              >+1</button>
+              <button
+                type="button"
+                disabled={editingOrder}
+                onclick={() => adjustEditGarafones(2)}
+                class="text-xs px-2.5 py-1 rounded-md bg-cyan-950/80 hover:bg-cyan-900 disabled:opacity-40 text-cyan-300 border border-cyan-700/60 font-semibold cursor-pointer"
+              >+2</button>
+              <button
+                type="button"
+                disabled={editingOrder}
+                onclick={() => adjustEditGarafones(6)}
+                class="text-xs px-2.5 py-1 rounded-md bg-emerald-950/80 hover:bg-emerald-900 disabled:opacity-40 text-emerald-300 border border-emerald-700/60 font-semibold cursor-pointer"
+              >+6</button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs text-slate-400 mb-1">Precio unitario ($)</label>
+              <input
+                type="number"
+                min="0"
+                step="0.5"
+                bind:value={editUnitPrice}
+                required
+                disabled={editingOrder}
+                class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-slate-100 font-bold focus:border-cyan-400 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label class="block text-xs text-slate-400 mb-1">Fecha Programada</label>
+              <input
+                type="date"
+                bind:value={editScheduledDate}
+                required
+                disabled={editingOrder}
+                class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-slate-100 focus:border-cyan-400 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div class="flex flex-wrap gap-1.5">
+            {#each [
+              { label: 'Hoy', offset: 0 },
+              { label: 'Mañana', offset: 1 },
+              { label: '+3 días', offset: 3 },
+              { label: '+7 días', offset: 7 }
+            ] as preset}
+              {@const presetDate = addDaysToDateKey(todayKey, preset.offset)}
+              <button
+                type="button"
+                disabled={editingOrder}
+                onclick={() => (editScheduledDate = presetDate)}
+                class="text-[11px] px-2.5 py-1 rounded-md border transition-colors cursor-pointer {editScheduledDate === presetDate
+                  ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/60 font-bold'
+                  : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'}"
+              >
+                {preset.label}
+              </button>
+            {/each}
+          </div>
+
+          <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-3 text-xs flex justify-between items-center">
+            <span class="text-slate-300">Nuevo total estimado:</span>
+            <strong class="text-emerald-300 text-sm">${nextTotal.toFixed(2)}</strong>
+          </div>
+
+          <div class="flex justify-end gap-3 pt-4 border-t border-slate-800">
+            <button
+              type="button"
+              disabled={editingOrder}
+              onclick={() => { showEditOrderModal = false; orderToEdit = null; }}
+              class="px-4 py-2 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-300 rounded-lg font-medium cursor-pointer"
+            >Cancelar</button>
+            <button
+              type="submit"
+              disabled={editingOrder}
+              class="px-5 py-2.5 bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 font-black rounded-lg shadow-md cursor-pointer"
+            >{editingOrder ? 'Guardando...' : 'Guardar Cambios'}</button>
+          </div>
+        </form>
+      </div>
+    </div>
   {/if}
 
   <!-- Modal de Doble Check: Buenos, Rotos y Cobro/Saldo -->
