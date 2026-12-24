@@ -1,4 +1,3 @@
-
 import type {
   ClientBillingFields,
   CostConfig,
@@ -264,50 +263,139 @@ export function describirSaldoCuenta(saldoCuenta?: number): {
 
 export interface ClientForecastInput extends ClientBillingFields {
   defaultGarafones?: number;
+  garrafonesHistory?: number[];
   frecuenciaDias?: number;
+  lastDelivery?: string;
+  history?: string[];
   activo?: boolean;
+}
+
+function parseLocalDate(dateStr?: string): Date | null {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return null;
+  const d = new Date(`${dateStr}T00:00:00`);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function getClientForecastQty(client: ClientForecastInput): number {
+  if (Array.isArray(client.garrafonesHistory) && client.garrafonesHistory.length > 0) {
+    const valid = client.garrafonesHistory
+      .map(n => Number(n) || 0)
+      .filter(n => n > 0);
+    if (valid.length > 0) {
+      return valid.reduce((acc, n) => acc + n, 0) / valid.length;
+    }
+  }
+  return Math.max(0, Number(client.defaultGarafones) || 0);
+}
+
+function getDormancyFactor(daysSinceLast: number, freq: number): number {
+  if (daysSinceLast > freq * 4) return 0;
+  if (daysSinceLast > freq * 3) return 0.15;
+  if (daysSinceLast > freq * 2) return 0.4;
+  return 1;
+}
+
+function countScheduledCyclesInWindow(
+  lastDate: Date | null,
+  freq: number,
+  today: Date,
+  windowDays: number
+): number {
+  const msPerDay = 1000 * 60 * 60 * 24;
+  if (!lastDate) {
+    return 0.25;
+  }
+
+  const daysSinceLast = Math.max(
+    0,
+    Math.floor((today.getTime() - lastDate.getTime()) / msPerDay)
+  );
+  const dormancy = getDormancyFactor(daysSinceLast, freq);
+  if (dormancy === 0) return 0;
+
+  const endWindow = new Date(today.getTime() + windowDays * msPerDay);
+  let nextDue = new Date(lastDate.getTime() + freq * msPerDay);
+
+  if (nextDue < today) {
+    nextDue = new Date(today.getTime());
+  }
+
+  let hits = 0;
+  while (nextDue <= endWindow) {
+    hits += 1;
+    nextDue = new Date(nextDue.getTime() + freq * msPerDay);
+  }
+
+  return hits * dormancy;
 }
 
 export function calcularPrediccionVentas(
   clients: ClientForecastInput[],
   config?: CostConfig
 ): SalesPredictionSummary {
-  let semanalProbable = 0;
-  let ingresoSemanalProbable = 0;
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const msPerDay = 1000 * 60 * 60 * 24;
+
+  let diaGar = 0;
+  let diaIng = 0;
+  let semanaGar = 0;
+  let semanaIng = 0;
+  let mesGar = 0;
+  let mesIng = 0;
   let activos = 0;
 
   for (const c of clients) {
     if (c.activo === false) continue;
-    const garrafones = Math.max(0, Number(c.defaultGarafones) || 0);
-    if (garrafones <= 0) continue;
+    const qty = getClientForecastQty(c);
+    if (qty <= 0) continue;
 
-    const frecuencia = Math.max(1, Number(c.frecuenciaDias) || 7);
-    const demandaSemanal = (garrafones * 7) / frecuencia;
+    const freq = Math.max(1, Number(c.frecuenciaDias) || 7);
     const precio = obtenerPrecioCliente(c, config);
+    const lastDate = parseLocalDate(c.lastDelivery || c.history?.[0]);
 
-    semanalProbable += demandaSemanal;
-    ingresoSemanalProbable += demandaSemanal * precio;
+    const daysSinceLast = lastDate
+      ? Math.max(0, Math.floor((today.getTime() - lastDate.getTime()) / msPerDay))
+      : freq * 5;
+    const dormancy = getDormancyFactor(daysSinceLast, freq);
+
+    const dueToday = Boolean(lastDate) && daysSinceLast >= freq && dormancy > 0;
+    const conversionHoy = !lastDate
+      ? 0
+      : daysSinceLast === freq
+        ? 1
+        : 0.5 * dormancy;
+    const hDia = dueToday ? conversionHoy : 0;
+    const hSem = countScheduledCyclesInWindow(lastDate, freq, today, 7);
+    const hMes = countScheduledCyclesInWindow(lastDate, freq, today, 30);
+
+    diaGar += qty * hDia;
+    diaIng += qty * hDia * precio;
+
+    semanaGar += qty * hSem;
+    semanaIng += qty * hSem * precio;
+
+    mesGar += qty * hMes;
+    mesIng += qty * hMes * precio;
+
     activos += 1;
   }
 
-  const diaProbable = semanalProbable / 7;
-  const mesProbable = semanalProbable * 4.33;
-
   return {
     dia: {
-      garrafonesConservador: Math.floor(diaProbable * 0.8),
-      garrafonesProbable: Math.round(diaProbable),
-      ingresoProbable: redondearMoneda((ingresoSemanalProbable / 7))
+      garrafonesConservador: Math.floor(diaGar * 0.75),
+      garrafonesProbable: Math.round(diaGar),
+      ingresoProbable: redondearMoneda(diaIng)
     },
     semana: {
-      garrafonesConservador: Math.floor(semanalProbable * 0.85),
-      garrafonesProbable: Math.round(semanalProbable),
-      ingresoProbable: redondearMoneda(ingresoSemanalProbable)
+      garrafonesConservador: Math.floor(semanaGar * 0.8),
+      garrafonesProbable: Math.round(semanaGar),
+      ingresoProbable: redondearMoneda(semanaIng)
     },
     mes: {
-      garrafonesConservador: Math.floor(mesProbable * 0.85),
-      garrafonesProbable: Math.round(mesProbable),
-      ingresoProbable: redondearMoneda(ingresoSemanalProbable * 4.33)
+      garrafonesConservador: Math.floor(mesGar * 0.8),
+      garrafonesProbable: Math.round(mesGar),
+      ingresoProbable: redondearMoneda(mesIng)
     },
     clientesActivosEvaluados: activos
   };

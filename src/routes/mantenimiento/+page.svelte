@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { db } from '$lib/firebase';
-  import { collection, doc, setDoc, getDoc, getDocs } from 'firebase/firestore';
+  import { collection, doc, setDoc, getDoc, getDocs, deleteField } from 'firebase/firestore';
   import HeatmapClientes from '$lib/components/HeatmapClientes.svelte';
   import type {
     AccountingReportDoc,
@@ -26,11 +26,47 @@
     lat?: number | null;
     lng?: number | null;
     defaultGarafones?: number;
+    garrafonesHistory?: number[];
     frecuenciaDias?: number;
+    lastDelivery?: string;
+    history?: string[];
     precioGarrafon?: number;
     saldoCuenta?: number;
     activo?: boolean;
   }
+
+  interface WeeklyPredictionRecord {
+    weekKey: string;
+    predictedGarrafones: number;
+    predictedConservative: number;
+    predictedIncome: number;
+    actualGarrafones: number;
+    actualIncome: number;
+    actualCollected: number;
+    clientCount: number;
+    updatedAt: string;
+  }
+
+  interface WeeklyPredictionDoc {
+    weeks?: Record<string, WeeklyPredictionRecord>;
+  }
+
+  interface DailyPredictionRecord {
+    dateKey: string; // YYYY-MM-DD
+    predictedGarrafones: number;
+    predictedConservative: number;
+    predictedIncome: number;
+    actualGarrafones: number;
+    actualCollected: number;
+    clientCount: number;
+    updatedAt: string;
+  }
+
+  interface DailyPredictionDoc {
+    days?: Record<string, DailyPredictionRecord>;
+  }
+
+  const DAILY_RETENTION_DAYS = 45;
 
   let maint = $state<MaintenanceState>({ ...DEFAULT_MAINTENANCE_STATE });
   let prevMaintDates = $state({
@@ -47,6 +83,13 @@
   let loadingHeatmapClients = $state(false);
   let clientsData = $state<ClientLocationItem[]>([]);
   let heatmapLoadedOnce = $state(false);
+
+  // Modal del historial de predicción vs real al tocar la tarjeta Semana
+  let showWeekPredictionModal = $state(false);
+  let modalTab = $state<'dias' | 'semanas'>('dias');
+  let dayStatusFilter = $state<'todos' | 'cumplido' | 'pasado' | 'no_logrado'>('todos');
+  let predictionHistoryDoc = $state<WeeklyPredictionDoc>({ weeks: {} });
+  let dailyPredictionDoc = $state<DailyPredictionDoc>({ days: {} });
 
   let rawSales = $state<SalesCounters>({
     semanaActual: 0,
@@ -91,10 +134,7 @@
     const day = d.getDay();
     const diff = day === 0 ? -6 : 1 - day;
     d.setDate(d.getDate() + diff);
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const dd = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${dd}`;
+    return formatDateKey(d);
   }
 
   function getPrevWeekMondayKey(date: Date): string {
@@ -123,6 +163,98 @@
     return `$${(Number(val) || 0).toFixed(2)}`;
   }
 
+  function formatDateKey(date: Date): string {
+    const y = date.getFullYear();
+    const m = String(date.getMonth() + 1).padStart(2, '0');
+    const d = String(date.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+
+  function normalizeDateKey(raw?: string): string | null {
+    if (!raw) return null;
+    const match = raw.trim().match(/^(\d{4}-\d{2}-\d{2})/);
+    return match ? match[1] : null;
+  }
+
+  function getCutoffDateKey(keepDays = DAILY_RETENTION_DAYS): string {
+    const cutoff = new Date();
+    cutoff.setDate(cutoff.getDate() - keepDays);
+    return formatDateKey(cutoff);
+  }
+
+  function pruneDaysMap(
+    daysMap: Record<string, DailyPredictionRecord>,
+    keepDays = DAILY_RETENTION_DAYS
+  ): Record<string, DailyPredictionRecord> {
+    const cutoffKey = getCutoffDateKey(keepDays);
+
+    const pruned: Record<string, DailyPredictionRecord> = {};
+    for (const [k, rec] of Object.entries(daysMap)) {
+      if (k >= cutoffKey) {
+        pruned[k] = rec;
+      }
+    }
+    return pruned;
+  }
+
+  function buildClientDeliveriesByDay(clients: ClientLocationItem[]): Record<string, number> {
+    const byDay: Record<string, number> = {};
+    for (const c of clients) {
+      if (c.activo === false) continue;
+      const dates = Array.isArray(c.history) ? c.history : [];
+      const quantities = Array.isArray(c.garrafonesHistory) ? c.garrafonesHistory : [];
+
+      if (dates.length > 0) {
+        dates.forEach((rawDate, idx) => {
+          const key = normalizeDateKey(rawDate);
+          if (!key) return;
+          const qty = Number(quantities[idx] ?? c.defaultGarafones ?? 1) || 1;
+          byDay[key] = (byDay[key] || 0) + qty;
+        });
+      } else {
+        const lastKey = normalizeDateKey(c.lastDelivery);
+        if (lastKey) {
+          const qty = Number(c.defaultGarafones ?? 1) || 1;
+          byDay[lastKey] = (byDay[lastKey] || 0) + qty;
+        }
+      }
+    }
+    return byDay;
+  }
+
+  function classifyDayResult(actual: number, predicted: number): {
+    status: 'cumplido' | 'pasado' | 'no_logrado';
+    label: string;
+    badgeClass: string;
+  } {
+    if (predicted <= 0 && actual === 0) {
+      return {
+        status: 'cumplido',
+        label: 'Sin meta',
+        badgeClass: 'bg-slate-800 text-slate-300 border-slate-700'
+      };
+    }
+    if (actual > predicted) {
+      return {
+        status: 'pasado',
+        label: 'Te pasaste',
+        badgeClass: 'bg-cyan-950/80 text-cyan-300 border-cyan-700'
+      };
+    }
+    if (actual === predicted) {
+      return {
+        status: 'cumplido',
+        label: 'Cumplido',
+        badgeClass: 'bg-emerald-950/80 text-emerald-300 border-emerald-700'
+      };
+    }
+    return {
+      status: 'no_logrado',
+      label: 'No logrado',
+      badgeClass: 'bg-amber-950/80 text-amber-300 border-amber-700'
+    };
+  }
+
   async function loadClientsSnapshot() {
     const snap = await getDocs(collection(db, 'clients'));
     clientsData = snap.docs.map(d => ({
@@ -132,16 +264,150 @@
     heatmapLoadedOnce = true;
   }
 
+  async function syncWeeklyPredictionSnapshot(
+    predWeek: {
+      garrafonesProbable: number;
+      garrafonesConservador: number;
+      ingresoProbable: number;
+    },
+    actualGar: number,
+    actualCollected: number,
+    clientCount: number
+  ) {
+    const weekKey = getWeekMondayKey(new Date());
+    const price = Number(costConfig.precioGarrafon) || 21;
+    const actualIncome = actualGar * price;
+
+    const currentRecord: WeeklyPredictionRecord = {
+      weekKey,
+      predictedGarrafones: predWeek.garrafonesProbable,
+      predictedConservative: predWeek.garrafonesConservador,
+      predictedIncome: predWeek.ingresoProbable,
+      actualGarrafones: actualGar,
+      actualIncome,
+      actualCollected,
+      clientCount,
+      updatedAt: formatDateKey(new Date())
+    };
+
+    const existing = predictionHistoryDoc.weeks?.[weekKey];
+    const changed =
+      !existing ||
+      existing.predictedGarrafones !== currentRecord.predictedGarrafones ||
+      existing.actualGarrafones !== currentRecord.actualGarrafones ||
+      existing.actualCollected !== currentRecord.actualCollected;
+
+    const nextWeeks = {
+      ...(predictionHistoryDoc.weeks || {}),
+      [weekKey]: currentRecord
+    };
+    predictionHistoryDoc = { weeks: nextWeeks };
+
+    if (changed) {
+      await setDoc(
+        doc(db, 'stats', 'predicciones_semanales'),
+        { weeks: nextWeeks },
+        { merge: true }
+      );
+    }
+  }
+
+  async function syncDailyPredictionSnapshot(
+    predDay: {
+      garrafonesProbable: number;
+      garrafonesConservador: number;
+      ingresoProbable: number;
+    },
+    clientCount: number
+  ) {
+    const now = new Date();
+    const todayKey = formatDateKey(now);
+    const cutoffKey = getCutoffDateKey(DAILY_RETENTION_DAYS);
+    const deliveriesByDay = buildClientDeliveriesByDay(clientsData);
+
+    const dailyRef = doc(db, 'stats', 'predicciones_diarias');
+    const freshSnap = await getDoc(dailyRef);
+    const remoteDays = freshSnap.exists()
+      ? ((freshSnap.data()?.days || {}) as Record<string, DailyPredictionRecord>)
+      : (dailyPredictionDoc.days || {});
+
+    const existingMap = pruneDaysMap(remoteDays);
+    const existingToday = existingMap[todayKey];
+
+    // Congela la predicción del día si ya existía, para evaluar contra la meta original
+    const predictedGar = existingToday?.predictedGarrafones ?? predDay.garrafonesProbable;
+    const predictedCons = existingToday?.predictedConservative ?? predDay.garrafonesConservador;
+    const predictedInc = existingToday?.predictedIncome ?? predDay.ingresoProbable;
+
+    // Prioriza el conteo real guardado en el día (si tu flujo de ventas lo actualiza);
+    // si no existe, usa el historial de entregas de clientes.
+    const actualGar =
+      typeof existingToday?.actualGarrafones === 'number'
+        ? Math.max(existingToday.actualGarrafones, deliveriesByDay[todayKey] || 0)
+        : deliveriesByDay[todayKey] || 0;
+
+    const actualCollected = Number(existingToday?.actualCollected) || 0;
+
+    const todayRecord: DailyPredictionRecord = {
+      dateKey: todayKey,
+      predictedGarrafones: predictedGar,
+      predictedConservative: predictedCons,
+      predictedIncome: predictedInc,
+      actualGarrafones: actualGar,
+      actualCollected,
+      clientCount,
+      updatedAt: todayKey
+    };
+
+    const nextDays = pruneDaysMap({
+      ...existingMap,
+      [todayKey]: todayRecord
+    });
+
+    const expiredPayload: Record<string, any> = {};
+    for (const oldKey of Object.keys(remoteDays)) {
+      if (oldKey < cutoffKey) {
+        expiredPayload[oldKey] = deleteField();
+      }
+    }
+
+    const hadExpiredKeys = Object.keys(expiredPayload).length > 0;
+    const changed =
+      !existingToday ||
+      existingToday.actualGarrafones !== todayRecord.actualGarrafones ||
+      existingToday.predictedGarrafones !== todayRecord.predictedGarrafones ||
+      existingToday.actualCollected !== todayRecord.actualCollected ||
+      hadExpiredKeys;
+
+    dailyPredictionDoc = { days: nextDays };
+
+    if (changed) {
+      await setDoc(
+        dailyRef,
+        {
+          days: {
+            ...expiredPayload,
+            [todayKey]: todayRecord
+          }
+        },
+        { merge: true }
+      );
+    }
+  }
+
   async function loadData() {
     try {
       loading = true;
 
-      const [maintSnap, salesSnap, costsSnap, reportSnap] = await Promise.all([
-        getDoc(doc(db, 'config', 'maintenance')),
-        getDoc(doc(db, 'stats', 'ventas')),
-        getDoc(doc(db, 'config', 'costs')),
-        getDoc(doc(db, 'stats', 'reportes'))
-      ]);
+      const [maintSnap, salesSnap, costsSnap, reportSnap, predSnap, dailyPredSnap] =
+        await Promise.all([
+          getDoc(doc(db, 'config', 'maintenance')),
+          getDoc(doc(db, 'stats', 'ventas')),
+          getDoc(doc(db, 'config', 'costs')),
+          getDoc(doc(db, 'stats', 'reportes')),
+          getDoc(doc(db, 'stats', 'predicciones_semanales')),
+          getDoc(doc(db, 'stats', 'predicciones_diarias'))
+        ]);
 
       if (maintSnap.exists()) {
         const d = maintSnap.data() as Partial<MaintenanceState>;
@@ -181,7 +447,34 @@
         };
       }
 
+      if (predSnap.exists()) {
+        const p = predSnap.data() as WeeklyPredictionDoc;
+        predictionHistoryDoc = { weeks: p.weeks || {} };
+      }
+
+      if (dailyPredSnap.exists()) {
+        const dp = dailyPredSnap.data() as DailyPredictionDoc;
+        dailyPredictionDoc = { days: dp.days || {} };
+      }
+
       await loadClientsSnapshot();
+
+      const now = new Date();
+      const curWeek = getWeekMondayKey(now);
+      const actualWeekGar = rawSales.weekKey === curWeek ? Number(rawSales.semanaActual) || 0 : 0;
+      const actualWeekCobrado =
+        rawSales.weekKey === curWeek ? Number(rawSales.cobradoSemanaActual) || 0 : 0;
+      const pred = calcularPrediccionVentas(clientsData, costConfig);
+
+      await Promise.all([
+        syncWeeklyPredictionSnapshot(
+          pred.semana,
+          actualWeekGar,
+          actualWeekCobrado,
+          pred.clientesActivosEvaluados
+        ),
+        syncDailyPredictionSnapshot(pred.dia, pred.clientesActivosEvaluados)
+      ]);
     } catch (error) {
       console.error('Error al cargar datos de mantenimiento y contabilidad:', error);
     } finally {
@@ -537,6 +830,92 @@
 
   let salesPrediction = $derived.by(() => calcularPrediccionVentas(clientsData, costConfig));
 
+  let weeklyPredictionRows = $derived.by(() => {
+    const curWeekKey = getWeekMondayKey(new Date());
+    const price = Number(costConfig.precioGarrafon) || 21;
+    const map: Record<string, WeeklyPredictionRecord> = {
+      ...(predictionHistoryDoc.weeks || {})
+    };
+
+    map[curWeekKey] = {
+      weekKey: curWeekKey,
+      predictedGarrafones: salesPrediction.semana.garrafonesProbable,
+      predictedConservative: salesPrediction.semana.garrafonesConservador,
+      predictedIncome: salesPrediction.semana.ingresoProbable,
+      actualGarrafones: stats.weekTotal,
+      actualIncome: stats.weekTotal * price,
+      actualCollected: stats.cobradoWeek,
+      clientCount: salesPrediction.clientesActivosEvaluados,
+      updatedAt: map[curWeekKey]?.updatedAt || formatDateKey(new Date())
+    };
+
+    return Object.values(map).sort((a, b) => b.weekKey.localeCompare(a.weekKey));
+  });
+
+  let dailyPredictionRows = $derived.by(() => {
+    const deliveriesByDay = buildClientDeliveriesByDay(clientsData);
+    const todayKey = formatDateKey(new Date());
+    const map: Record<string, DailyPredictionRecord> = {
+      ...(dailyPredictionDoc.days || {})
+    };
+
+    for (const [dateKey, qty] of Object.entries(deliveriesByDay)) {
+      if (!map[dateKey]) {
+        map[dateKey] = {
+          dateKey,
+          predictedGarrafones: salesPrediction.dia.garrafonesProbable,
+          predictedConservative: salesPrediction.dia.garrafonesConservador,
+          predictedIncome: salesPrediction.dia.ingresoProbable,
+          actualGarrafones: qty,
+          actualCollected: 0,
+          clientCount: salesPrediction.clientesActivosEvaluados,
+          updatedAt: dateKey
+        };
+      } else {
+        map[dateKey] = {
+          ...map[dateKey],
+          actualGarrafones: Math.max(map[dateKey].actualGarrafones || 0, qty)
+        };
+      }
+    }
+
+    if (!map[todayKey]) {
+      map[todayKey] = {
+        dateKey: todayKey,
+        predictedGarrafones: salesPrediction.dia.garrafonesProbable,
+        predictedConservative: salesPrediction.dia.garrafonesConservador,
+        predictedIncome: salesPrediction.dia.ingresoProbable,
+        actualGarrafones: deliveriesByDay[todayKey] || 0,
+        actualCollected: 0,
+        clientCount: salesPrediction.clientesActivosEvaluados,
+        updatedAt: todayKey
+      };
+    }
+
+    const pruned = pruneDaysMap(map);
+    return Object.values(pruned).sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+  });
+
+  let dailySummaryCounts = $derived.by(() => {
+    let cumplidos = 0;
+    let pasados = 0;
+    let noLogrados = 0;
+    for (const row of dailyPredictionRows) {
+      const cls = classifyDayResult(row.actualGarrafones, row.predictedGarrafones);
+      if (cls.status === 'cumplido') cumplidos += 1;
+      else if (cls.status === 'pasado') pasados += 1;
+      else noLogrados += 1;
+    }
+    return { cumplidos, pasados, noLogrados };
+  });
+
+  let filteredDailyRows = $derived.by(() => {
+    if (dayStatusFilter === 'todos') return dailyPredictionRows;
+    return dailyPredictionRows.filter(
+      row => classifyDayResult(row.actualGarrafones, row.predictedGarrafones).status === dayStatusFilter
+    );
+  });
+
   let unitCosts = $derived.by(() =>
     calcularCostosUnitarios({
       config: costConfig,
@@ -794,7 +1173,18 @@
           <p class="text-[11px] text-slate-400">Conservador: {salesPrediction.dia.garrafonesConservador}</p>
           <p class="text-xs text-emerald-300 font-bold">{formatMoney(salesPrediction.dia.ingresoProbable)}</p>
         </div>
-        <div class="bg-slate-800/80 border border-cyan-800/50 p-4 rounded-xl text-center space-y-1">
+        <div
+          role="button"
+          tabindex="0"
+          onclick={() => (showWeekPredictionModal = true)}
+          onkeydown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              showWeekPredictionModal = true;
+            }
+          }}
+          class="bg-slate-800/80 border border-cyan-700/70 hover:border-cyan-400 p-4 rounded-xl text-center space-y-1 cursor-pointer transition-colors"
+        >
           <span class="text-xs text-slate-400 uppercase font-semibold">Semana</span>
           <div class="text-2xl font-black text-cyan-300">{salesPrediction.semana.garrafonesProbable} garrafones</div>
           <p class="text-[11px] text-slate-400">Conservador: {salesPrediction.semana.garrafonesConservador}</p>
@@ -808,6 +1198,158 @@
         </div>
       </div>
     </div>
+
+    <!-- MODAL HISTORIAL: POR DÍAS (45D) VS POR SEMANAS -->
+    {#if showWeekPredictionModal}
+      <div
+        class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm flex justify-center items-center p-4 z-50"
+        onclick={() => (showWeekPredictionModal = false)}
+      >
+        <div
+          class="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-2xl p-5 space-y-4 shadow-2xl max-h-[85vh] overflow-y-auto"
+          onclick={(e) => e.stopPropagation()}
+        >
+          <div class="flex justify-between items-center border-b border-slate-800 pb-3 gap-2">
+            <div>
+              <h3 class="text-base font-bold text-cyan-300">📈 Predicción vs. Real</h3>
+              <p class="text-[11px] text-slate-400">
+                Retención diaria: <strong class="text-slate-200">{DAILY_RETENTION_DAYS} días</strong> · Clientes activos: <strong class="text-slate-200">{salesPrediction.clientesActivosEvaluados}</strong>
+              </p>
+            </div>
+            <button
+              type="button"
+              onclick={() => (showWeekPredictionModal = false)}
+              class="text-slate-400 hover:text-white font-bold text-lg cursor-pointer px-2"
+            >✕</button>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div class="flex gap-1.5">
+              <button
+                type="button"
+                onclick={() => (modalTab = 'dias')}
+                class="px-3 py-1.5 rounded-lg font-bold border cursor-pointer {modalTab === 'dias'
+                  ? 'bg-cyan-500 text-slate-950 border-cyan-400'
+                  : 'bg-slate-950 text-slate-300 border-slate-700'}"
+              >
+                Por días ({dailyPredictionRows.length})
+              </button>
+              <button
+                type="button"
+                onclick={() => (modalTab = 'semanas')}
+                class="px-3 py-1.5 rounded-lg font-bold border cursor-pointer {modalTab === 'semanas'
+                  ? 'bg-cyan-500 text-slate-950 border-cyan-400'
+                  : 'bg-slate-950 text-slate-300 border-slate-700'}"
+              >
+                Por semanas ({weeklyPredictionRows.length})
+              </button>
+            </div>
+
+            {#if modalTab === 'dias'}
+              <div class="flex flex-wrap gap-1.5 text-[11px]">
+                <button
+                  type="button"
+                  onclick={() => (dayStatusFilter = 'todos')}
+                  class="px-2.5 py-1 rounded-md border cursor-pointer {dayStatusFilter === 'todos'
+                    ? 'bg-slate-700 text-white border-slate-500'
+                    : 'bg-slate-950 text-slate-400 border-slate-800'}"
+                >
+                  Todos
+                </button>
+                <button
+                  type="button"
+                  onclick={() => (dayStatusFilter = 'cumplido')}
+                  class="px-2.5 py-1 rounded-md border cursor-pointer {dayStatusFilter === 'cumplido'
+                    ? 'bg-emerald-900/80 text-emerald-200 border-emerald-600'
+                    : 'bg-slate-950 text-slate-400 border-slate-800'}"
+                >
+                  Cumplidos ({dailySummaryCounts.cumplidos})
+                </button>
+                <button
+                  type="button"
+                  onclick={() => (dayStatusFilter = 'pasado')}
+                  class="px-2.5 py-1 rounded-md border cursor-pointer {dayStatusFilter === 'pasado'
+                    ? 'bg-cyan-900/80 text-cyan-200 border-cyan-600'
+                    : 'bg-slate-950 text-slate-400 border-slate-800'}"
+                >
+                  Pasados ({dailySummaryCounts.pasados})
+                </button>
+                <button
+                  type="button"
+                  onclick={() => (dayStatusFilter = 'no_logrado')}
+                  class="px-2.5 py-1 rounded-md border cursor-pointer {dayStatusFilter === 'no_logrado'
+                    ? 'bg-amber-900/80 text-amber-200 border-amber-600'
+                    : 'bg-slate-950 text-slate-400 border-slate-800'}"
+                >
+                  No logrados ({dailySummaryCounts.noLogrados})
+                </button>
+              </div>
+            {/if}
+          </div>
+
+          {#if modalTab === 'dias'}
+            <div class="space-y-2 text-xs">
+              {#each filteredDailyRows as row}
+                {@const diff = row.actualGarrafones - row.predictedGarrafones}
+                {@const cls = classifyDayResult(row.actualGarrafones, row.predictedGarrafones)}
+                <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                  <div class="space-y-0.5">
+                    <strong class="text-slate-100 text-sm">{row.dateKey}</strong>
+                    <p class="text-[11px] text-slate-400">
+                      Predicción: <strong class="text-cyan-300">{row.predictedGarrafones}</strong> · Real: <strong class="text-emerald-300">{row.actualGarrafones}</strong>
+                    </p>
+                  </div>
+                  <div class="flex items-center gap-2 self-start sm:self-center">
+                    <span class="text-xs font-bold {diff >= 0 ? 'text-emerald-300' : 'text-amber-300'}">
+                      {diff >= 0 ? `+${diff}` : diff} gar.
+                    </span>
+                    <span class="px-2 py-0.5 rounded-md border text-[11px] font-bold {cls.badgeClass}">
+                      {cls.label}
+                    </span>
+                  </div>
+                </div>
+              {:else}
+                <div class="text-center py-6 text-slate-400">No hay días en este filtro.</div>
+              {/each}
+            </div>
+          {:else}
+            <div class="space-y-2.5 text-xs">
+              {#each weeklyPredictionRows as row}
+                {@const diff = row.actualGarrafones - row.predictedGarrafones}
+                {@const accuracy =
+                  row.predictedGarrafones > 0
+                    ? Math.round((row.actualGarrafones / row.predictedGarrafones) * 100)
+                    : 0}
+                <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-3.5 space-y-2">
+                  <div class="flex items-center justify-between gap-2">
+                    <strong class="text-cyan-300">Semana del {row.weekKey}</strong>
+                    <span class="px-2 py-0.5 rounded-md border text-[11px] font-bold {diff >= 0
+                      ? 'bg-emerald-950/70 text-emerald-300 border-emerald-800'
+                      : 'bg-amber-950/70 text-amber-300 border-amber-800'}">
+                      {diff >= 0 ? `+${diff}` : diff} gar. ({accuracy}%)
+                    </span>
+                  </div>
+                  <div class="grid grid-cols-3 gap-2 text-center">
+                    <div class="bg-slate-900/80 rounded-lg p-2 border border-slate-800">
+                      <span class="text-[10px] text-slate-400 block">Predicción</span>
+                      <strong class="text-cyan-300 text-sm">{row.predictedGarrafones}</strong>
+                    </div>
+                    <div class="bg-slate-900/80 rounded-lg p-2 border border-slate-800">
+                      <span class="text-[10px] text-slate-400 block">Real</span>
+                      <strong class="text-emerald-300 text-sm">{row.actualGarrafones}</strong>
+                    </div>
+                    <div class="bg-slate-900/80 rounded-lg p-2 border border-slate-800">
+                      <span class="text-[10px] text-slate-400 block">Cobrado</span>
+                      <strong class="text-slate-100 text-sm">{formatMoney(row.actualCollected)}</strong>
+                    </div>
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </div>
+      </div>
+    {/if}
 
     <!-- SECCIÓN 2: COSTO REAL POR GARRAFÓN Y RENTABILIDAD -->
     <div class="bg-slate-800/70 border border-cyan-800/40 rounded-xl p-5 space-y-4">

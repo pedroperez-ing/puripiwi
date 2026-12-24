@@ -276,10 +276,40 @@
     }
   }
 
+  async function recordDailyActualSale(
+    dateKey: string,
+    garafonesSold: number,
+    amountPaid: number
+  ) {
+    const dailyRef = doc(db, 'stats', 'predicciones_diarias');
+    const snap = await getDoc(dailyRef);
+    const rawDays = snap.exists()
+      ? ((snap.data()?.days || {}) as Record<string, Record<string, any>>)
+      : {};
+    const existingDay = rawDays[dateKey] || {};
+
+    await setDoc(
+      dailyRef,
+      {
+        days: {
+          [dateKey]: {
+            ...existingDay,
+            dateKey,
+            actualGarrafones: (Number(existingDay.actualGarrafones) || 0) + garafonesSold,
+            actualCollected: (Number(existingDay.actualCollected) || 0) + amountPaid,
+            updatedAt: dateKey
+          }
+        }
+      },
+      { merge: true }
+    );
+  }
+
   async function updateSalesAndAccounting(
     garafonesSold: number,
     kmDelta: number,
-    settlement: OrderPaymentSettlement
+    settlement: OrderPaymentSettlement,
+    saleDateKey = getTodayDateKey()
   ) {
     const safeSold = Math.max(0, Number(garafonesSold) || 0);
     const safeKm = Math.max(0, Number(kmDelta) || 0);
@@ -460,7 +490,8 @@
           totalFiltrosAllTime: currentReport.totalFiltrosAllTime
         },
         { merge: true }
-      )
+      ),
+      recordDailyActualSale(saleDateKey, safeSold, safePaid)
     ]);
   }
 
@@ -695,10 +726,9 @@
     const kmPerStop = stopsWithCoordsCount > 0 ? routeStats.km / stopsWithCoordsCount : 0;
 
     try {
-      const now = new Date();
-      const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      const todayStr = getTodayDateKey();
 
-      await updateSalesAndAccounting(soldQty, kmPerStop, settlement);
+      await updateSalesAndAccounting(soldQty, kmPerStop, settlement, todayStr);
 
       const clientRef = doc(db, 'clients', currentOrder.clientId);
       const client = clients.find(c => c.id === currentOrder.clientId);

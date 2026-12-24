@@ -205,6 +205,34 @@
     }
   }
 
+  async function recordDailyCollectionPayment(dateKey: string, amountPaid: number) {
+    const safePaid = Math.max(0, roundMoney(amountPaid));
+    if (safePaid <= 0) return;
+
+    const dailyRef = doc(db, 'stats', 'predicciones_diarias');
+    const snap = await getDoc(dailyRef);
+    const rawDays = snap.exists()
+      ? ((snap.data()?.days || {}) as Record<string, Record<string, any>>)
+      : {};
+    const existingDay = rawDays[dateKey] || {};
+
+    await setDoc(
+      dailyRef,
+      {
+        days: {
+          [dateKey]: {
+            ...existingDay,
+            dateKey,
+            actualGarrafones: Number(existingDay.actualGarrafones) || 0,
+            actualCollected: roundMoney((Number(existingDay.actualCollected) || 0) + safePaid),
+            updatedAt: dateKey
+          }
+        }
+      },
+      { merge: true }
+    );
+  }
+
   async function registerAccountPayment(client: Client, amountToPay: number) {
     const saldoActual = roundMoney(Number(client.saldoCuenta) || 0);
     if (saldoActual <= 0 || settlingClientId || returningClientId || mountingDebt) return;
@@ -226,11 +254,14 @@
       const nextSaldo = roundMoney(saldoActual - monto);
       const todayKey = getTodayDateKey();
 
-      await setDoc(
-        doc(db, 'clients', client.id),
-        { saldoCuenta: nextSaldo, ultimaActualizacionSaldo: todayKey },
-        { merge: true }
-      );
+      await Promise.all([
+        setDoc(
+          doc(db, 'clients', client.id),
+          { saldoCuenta: nextSaldo, ultimaActualizacionSaldo: todayKey },
+          { merge: true }
+        ),
+        recordDailyCollectionPayment(todayKey, monto)
+      ]);
 
       clients = clients.map(c =>
         c.id === client.id
